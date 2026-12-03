@@ -1,15 +1,15 @@
 class AgentStatusIndicator < Formula
   desc "Native tray monitor for AI coding agents"
   homepage "https://github.com/DuRunzhe/AgentIndicator"
-  version "0.2.48-alpha.1"
+  version "0.2.48-alpha.2"
   license "Apache-2.0"
 
   on_macos do
     if Hardware::CPU.arm?
-      url "https://github.com/DuRunzhe/AgentIndicator/releases/download/v0.2.48-alpha.1/agent-status-indicator-aarch64-apple-darwin.tar.gz"
+      url "https://github.com/DuRunzhe/AgentIndicator/releases/download/v0.2.48-alpha.2/agent-status-indicator-aarch64-apple-darwin.tar.gz"
       sha256 "REPLACE_ON_RELEASE"
     else
-      url "https://github.com/DuRunzhe/AgentIndicator/releases/download/v0.2.48-alpha.1/agent-status-indicator-x86_64-apple-darwin.tar.gz"
+      url "https://github.com/DuRunzhe/AgentIndicator/releases/download/v0.2.48-alpha.2/agent-status-indicator-x86_64-apple-darwin.tar.gz"
       sha256 "REPLACE_ON_RELEASE"
     end
   end
@@ -25,10 +25,10 @@ class AgentStatusIndicator < Formula
     depends_on "zstd"
 
     if Hardware::CPU.arm?
-      url "https://github.com/DuRunzhe/AgentIndicator/releases/download/v0.2.48-alpha.1/agent-status-indicator-aarch64-unknown-linux-gnu.tar.gz"
+      url "https://github.com/DuRunzhe/AgentIndicator/releases/download/v0.2.48-alpha.2/agent-status-indicator-aarch64-unknown-linux-gnu.tar.gz"
       sha256 "REPLACE_ON_RELEASE"
     else
-      url "https://github.com/DuRunzhe/AgentIndicator/releases/download/v0.2.48-alpha.1/agent-status-indicator-x86_64-unknown-linux-gnu.tar.gz"
+      url "https://github.com/DuRunzhe/AgentIndicator/releases/download/v0.2.48-alpha.2/agent-status-indicator-x86_64-unknown-linux-gnu.tar.gz"
       sha256 "REPLACE_ON_RELEASE"
     end
   end
