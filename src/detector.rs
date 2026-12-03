@@ -95,7 +95,7 @@ impl Detector {
     }
 
     /// The live conversations of the DeepSeek Harness desktop application, most
-    /// actionable first, plus how many the row cap left out.
+    /// actionable first.
     ///
     /// `home` is the profile the running desktop host reported, so a
     /// non-default `DSH_HOME` reads the same profile the window shows.
@@ -104,7 +104,6 @@ impl Detector {
         home: Option<&Path>,
     ) -> (
         Vec<crate::deepseek_desktop::DesktopSession>,
-        usize,
         Option<crate::deepseek_desktop::ProfileAlert>,
     ) {
         // An explicit `DSH_HOME` is a deliberate override and wins over a
@@ -113,12 +112,12 @@ impl Detector {
         let home = from_env.as_deref().or(home);
         self.deepseek_desktop.refresh(home);
         // The desktop range, not the hosted one: see `deepseek_desktop_window`.
-        let (sessions, hidden) = self.deepseek_desktop.overview(self.deepseek_desktop_window);
-        (sessions, hidden, self.deepseek_desktop.alert())
+        let sessions = self.deepseek_desktop.overview(self.deepseek_desktop_window);
+        (sessions, self.deepseek_desktop.alert())
     }
 
     /// The Cursor IDE's Composer rows, most actionable first, plus the host row
-    /// when it has no live session and the overflow row when the cap hid some.
+    /// when it has no live session.
     ///
     /// Every row carries the host process's CPU/memory with `shared`, because
     /// one Electron process serves every composer; the resource summary counts
@@ -130,7 +129,7 @@ impl Detector {
         usage: ProcessUsage,
         window: Option<Duration>,
     ) -> Vec<AgentInstance> {
-        let (sessions, hidden) = self.cursor_desktop.overview(window);
+        let sessions = self.cursor_desktop.overview(window);
         let kind = display_name("cursor");
         let mut rows: Vec<AgentInstance> = sessions
             .into_iter()
@@ -177,7 +176,6 @@ impl Detector {
                 usage: Some(usage),
             });
         }
-        rows.extend(cursor_overflow_row(pid, hidden));
         rows
     }
 
@@ -292,9 +290,8 @@ impl Detector {
         // are the live source, and with neither the agent stays stopped.
         if let Some((pid, uptime, home)) = desktop_hosts.first() {
             let usage = sysinfo_tree_usage(Pid::from_u32(*pid), &self.system, true);
-            let (sessions, hidden, alert) = self.deepseek_desktop_overview(home.as_deref());
+            let (sessions, alert) = self.deepseek_desktop_overview(home.as_deref());
             instances.extend(desktop_rows(Some((*pid, *uptime, usage)), &sessions, &[]));
-            instances.extend(desktop_overflow_row(*pid, hidden));
             instances.extend(desktop_alert_row(*pid, alert));
         }
         enrich_pi_instances(&mut instances, &mut self.pi);
@@ -538,21 +535,19 @@ impl Detector {
             // cached conversations are history, so they fall back to the stopped
             // row instead of listing sessions nothing is driving.
             if deepseek_cli_running {
-                let (sessions, hidden, alert) = self.deepseek_desktop_overview(None);
+                let (sessions, alert) = self.deepseek_desktop_overview(None);
                 instances.extend(desktop_rows(None, &sessions, &drivers));
-                instances.extend(desktop_overflow_row(0, hidden));
                 instances.extend(desktop_alert_row(0, alert));
             }
         } else {
             for (process, home) in desktop_hosts {
                 let usage = usage_for_root(process.pid, &processes, true);
-                let (sessions, hidden, alert) = self.deepseek_desktop_overview(home.as_deref());
+                let (sessions, alert) = self.deepseek_desktop_overview(home.as_deref());
                 instances.extend(desktop_rows(
                     Some((process.pid, process.uptime, usage)),
                     &sessions,
                     &drivers,
                 ));
-                instances.extend(desktop_overflow_row(process.pid, hidden));
                 instances.extend(desktop_alert_row(process.pid, alert));
             }
         }
@@ -731,53 +726,6 @@ fn desktop_rows(
             usage: host_usage,
         })
         .collect()
-}
-
-/// A plain-text row reporting the conversations the row cap left out.
-///
-/// Without it the cap would silently hide work: the list ends at
-/// [`crate::deepseek_desktop::MAX_DESKTOP_ROWS`] with no hint that more
-/// conversations are live, so a user watching a session that fell off the end
-/// would see nothing. It is not clickable and carries no session, which is why
-/// it is marked informational and skipped by the summary and notifications.
-fn desktop_overflow_row(pid: u32, hidden: usize) -> Option<AgentInstance> {
-    (hidden > 0).then(|| AgentInstance {
-        key: format!("desktop:{pid}:more"),
-        kind: display_name("deepseek").into(),
-        label: crate::i18n::hidden_sessions(hidden),
-        pid,
-        cwd: None,
-        state: AgentState::Ready,
-        uptime: Duration::ZERO,
-        model: None,
-        context: None,
-        open_url: None,
-        automatic_confirmation_mode: false,
-        informational: true,
-        state_from_session: false,
-        usage: None,
-    })
-}
-
-/// The Cursor IDE's overflow row. Same shape as the DeepSeek one, with a kind
-/// and key that sort and group with the Cursor rows.
-fn cursor_overflow_row(pid: u32, hidden: usize) -> Option<AgentInstance> {
-    (hidden > 0).then(|| AgentInstance {
-        key: format!("cursor-desktop:{pid}:more"),
-        kind: display_name("cursor").into(),
-        label: crate::i18n::hidden_sessions(hidden),
-        pid,
-        cwd: None,
-        state: AgentState::Ready,
-        uptime: Duration::ZERO,
-        model: None,
-        context: None,
-        open_url: None,
-        automatic_confirmation_mode: false,
-        informational: true,
-        state_from_session: false,
-        usage: None,
-    })
 }
 
 /// A row stating that the desktop profile no longer matches this build's format.
@@ -3567,33 +3515,6 @@ mod tests {
         )
         .expect("an alert row");
         assert_eq!(missing.label, crate::i18n::profile_missing());
-    }
-
-    #[test]
-    fn the_cursor_overflow_row_groups_with_cursor_rows() {
-        assert!(cursor_overflow_row(1, 0).is_none());
-        let row = cursor_overflow_row(1, 2).expect("an overflow row");
-        assert_eq!(row.kind, "Cursor");
-        assert!(row.informational);
-        assert!(row.label.contains('2'));
-        assert_eq!(row.key, "cursor-desktop:1:more");
-    }
-
-    #[test]
-    fn the_overflow_row_reports_hidden_conversations() {
-        // Nothing hidden: no extra row at all.
-        assert!(desktop_overflow_row(43958, 0).is_none());
-        let row = desktop_overflow_row(43958, 3).expect("an overflow row");
-        assert!(row.informational, "it reports, it is not a session");
-        assert_eq!(row.pid, 43958);
-        assert_eq!(row.key, "desktop:43958:more");
-        assert!(
-            row.label.contains('3'),
-            "the count must be in the label: {}",
-            row.label
-        );
-        // The key cannot collide with a conversation row.
-        assert_ne!(row.key, "desktop:session-x");
     }
 
     #[test]

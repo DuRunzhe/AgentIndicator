@@ -47,10 +47,6 @@ const SIGNAL_CHECK_INTERVAL: Duration = Duration::from_secs(2);
 /// this window is the only thing keeping it visible, not a latch.
 const FAILURE_OBSERVATION_WINDOW: Duration = Duration::from_secs(300);
 const CACHE_CAPACITY: usize = 200;
-/// Upper bound on the conversation rows a single scan adds to the menu. A
-/// conversation waiting for the user or failed is listed before this cap
-/// applies, so overflow can only hide conversations that need no attention.
-pub const MAX_DESKTOP_ROWS: usize = 8;
 /// Longest conversation title kept in a row label, matching the Codex rows.
 const TITLE_LIMIT: usize = 24;
 
@@ -697,17 +693,17 @@ impl DeepSeekDesktopAnalyzer {
         found
     }
 
-    /// Every live conversation of the desktop app, most actionable first, plus
-    /// how many of them the row cap left out.
+    /// Every live conversation of the desktop app, most actionable first.
     ///
     /// `window` is how long a conversation that is not mid-turn keeps its row:
     /// the desktop app keeps every session it has ever opened in this cache, so
-    /// without the window the menu would list months of history.
+    /// without the window the menu would list months of history. Everything the
+    /// window keeps is a row: a conversation the filter accepts but the menu
+    /// then hides is indistinguishable from one that never existed.
     ///
     /// The order is the tray's: a conversation waiting for the user or failed is
-    /// listed before one that is merely working, and both before a finished one,
-    /// so the cap can only drop conversations that need no attention.
-    pub fn overview(&self, window: Option<Duration>) -> (Vec<DesktopSession>, usize) {
+    /// listed before one that is merely working, and both before a finished one.
+    pub fn overview(&self, window: Option<Duration>) -> Vec<DesktopSession> {
         let mut sessions: Vec<DesktopSession> = listed_sessions(
             &self
                 .cache
@@ -723,9 +719,7 @@ impl DeepSeekDesktopAnalyzer {
                 .then_with(|| right.activity.cmp(&left.activity))
                 .then_with(|| left.id.cmp(&right.id))
         });
-        let hidden = sessions.len().saturating_sub(MAX_DESKTOP_ROWS);
-        sessions.truncate(MAX_DESKTOP_ROWS);
-        (sessions, hidden)
+        sessions
     }
 
     /// The event-log signals read for one session, for `--diagnose-deepseek-desktop`.
@@ -755,9 +749,9 @@ impl DeepSeekDesktopAnalyzer {
         })
     }
 
-    /// The rows a scan would show, without the overflow count.
+    /// The rows a scan would show.
     pub fn sessions(&self, window: Option<Duration>) -> Vec<DesktopSession> {
-        self.overview(window).0
+        self.overview(window)
     }
 
     /// Drops entries whose session file is gone, then the least recently read
@@ -2532,7 +2526,7 @@ mod tests {
     }
 
     #[test]
-    fn the_cap_drops_least_urgent_and_reports_how_many() {
+    fn attention_beats_recency_without_dropping_rows() {
         let now = SystemTime::now();
         let mut sessions: Vec<DesktopSession> = (0..10)
             .map(|index| DesktopSession {
@@ -2553,7 +2547,7 @@ mod tests {
             })
             .collect();
         // One waiting conversation is the oldest: urgency must beat recency, or
-        // the cap would drop the row that actually needs the user.
+        // the row that actually needs the user would sit behind finished work.
         let waiting = DesktopSession {
             id: "session-waiting".into(),
             state: AgentState::Waiting,
@@ -2568,10 +2562,9 @@ mod tests {
                 .then_with(|| left.id.cmp(&right.id))
         });
         assert_eq!(sessions[0].state, AgentState::Waiting);
+        // Every conversation the window kept stays in the list: the menu shows
+        // all of them, so none can be silently missing.
         assert_eq!(sessions.len(), 11);
-        let hidden = sessions.len().saturating_sub(MAX_DESKTOP_ROWS);
-        assert_eq!(hidden, 3);
-        sessions.truncate(MAX_DESKTOP_ROWS);
         assert!(sessions
             .iter()
             .any(|session| session.state == AgentState::Waiting));

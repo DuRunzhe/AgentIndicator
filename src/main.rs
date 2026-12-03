@@ -3232,9 +3232,9 @@ mod summary_tests {
     #[test]
     fn informational_rows_stay_out_of_the_summary() {
         let mut instance = AgentInstance {
-            key: "desktop:host:more".into(),
+            key: "desktop:host:alert".into(),
             kind: "DeepSeek Harness".into(),
-            label: "… 3 more sessions".into(),
+            label: i18n::profile_missing().to_owned(),
             pid: 43958,
             cwd: None,
             state: AgentState::Ready,
@@ -3259,9 +3259,9 @@ mod summary_tests {
     fn informational_rows_are_never_notified() {
         let config = Config::default();
         let mut instance = AgentInstance {
-            key: "desktop:host:more".into(),
+            key: "desktop:host:alert".into(),
             kind: "DeepSeek Harness".into(),
-            label: "… 3 more sessions".into(),
+            label: i18n::profile_missing().to_owned(),
             pid: 43958,
             cwd: None,
             state: AgentState::Waiting,

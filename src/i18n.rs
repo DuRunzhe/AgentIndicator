@@ -274,12 +274,6 @@ pub fn failure_undecidable() -> &'static str {
     text("failure_undecidable")
 }
 
-/// Row label reporting conversations the menu cap left out.
-pub fn hidden_sessions(count: usize) -> String {
-    let suffix = text("hidden_sessions");
-    format!("… {count} {suffix}")
-}
-
 pub fn state_count(count: usize, state: &str) -> String {
     state_count_for(&locale(), count, state)
 }
@@ -865,7 +859,6 @@ fn text_for(locale: &str, key: &str) -> &'static str {
         ("en", "install") => "Install",
         ("en", "uninstall") => "Uninstall",
         ("en", "no_agents") => "No running agents found",
-        ("en", "hidden_sessions") => "more sessions",
         ("en", "profile_format_changed") => "DeepSeek Harness profile changed",
         ("en", "profile_missing") => "No DeepSeek Harness profile found",
         ("en", "failure_undecidable") => "Some failures could not be judged",
@@ -964,7 +957,6 @@ fn text_for(locale: &str, key: &str) -> &'static str {
         ("zh-Hant", "install") => "安裝",
         ("zh-Hant", "uninstall") => "移除",
         ("zh-Hant", "no_agents") => "未發現執行中的 Agent",
-        ("zh-Hant", "hidden_sessions") => "個會話未顯示",
         ("zh-Hant", "profile_format_changed") => "DeepSeek Harness 設定檔格式已變更",
         ("zh-Hant", "profile_missing") => "找不到 DeepSeek Harness 設定檔",
         ("zh-Hant", "failure_undecidable") => "部分失敗無法判定",
@@ -1063,7 +1055,6 @@ fn text_for(locale: &str, key: &str) -> &'static str {
         ("ja", "install") => "インストール",
         ("ja", "uninstall") => "アンインストール",
         ("ja", "no_agents") => "実行中のエージェントが見つかりません",
-        ("ja", "hidden_sessions") => "件の会話を非表示",
         ("ja", "profile_format_changed") => "DeepSeek Harness プロファイル形式が変更",
         ("ja", "profile_missing") => "DeepSeek Harness プロファイルが見つかりません",
         ("ja", "failure_undecidable") => "一部の失敗を判定できません",
@@ -1162,7 +1153,6 @@ fn text_for(locale: &str, key: &str) -> &'static str {
         ("ko", "install") => "설치",
         ("ko", "uninstall") => "제거",
         ("ko", "no_agents") => "실행 중인 에이전트가 없습니다",
-        ("ko", "hidden_sessions") => "개 대화 숨김",
         ("ko", "profile_format_changed") => "DeepSeek Harness 프로필 형식 변경됨",
         ("ko", "profile_missing") => "DeepSeek Harness 프로필을 찾을 수 없음",
         ("ko", "failure_undecidable") => "일부 실패를 판단할 수 없음",
@@ -1261,7 +1251,6 @@ fn text_for(locale: &str, key: &str) -> &'static str {
         ("id", "install") => "Pasang",
         ("id", "uninstall") => "Hapus",
         ("id", "no_agents") => "Tidak ada agen yang berjalan",
-        ("id", "hidden_sessions") => "sesi lain disembunyikan",
         ("id", "profile_format_changed") => "Format profil DeepSeek Harness berubah",
         ("id", "profile_missing") => "Profil DeepSeek Harness tidak ditemukan",
         ("id", "failure_undecidable") => "Sebagian kegagalan tidak dapat dinilai",
@@ -1360,7 +1349,6 @@ fn text_for(locale: &str, key: &str) -> &'static str {
         ("ms", "install") => "Pasang",
         ("ms", "uninstall") => "Nyahpasang",
         ("ms", "no_agents") => "Tiada ejen yang berjalan ditemui",
-        ("ms", "hidden_sessions") => "sesi lain disembunyikan",
         ("ms", "profile_format_changed") => "Format profil DeepSeek Harness berubah",
         ("ms", "profile_missing") => "Profil DeepSeek Harness tidak ditemui",
         ("ms", "failure_undecidable") => "Sebahagian kegagalan tidak dapat dinilai",
@@ -1459,7 +1447,6 @@ fn text_for(locale: &str, key: &str) -> &'static str {
         ("vi", "install") => "Cài đặt",
         ("vi", "uninstall") => "Gỡ cài đặt",
         ("vi", "no_agents") => "Không tìm thấy tác nhân nào đang chạy",
-        ("vi", "hidden_sessions") => "hội thoại khác bị ẩn",
         ("vi", "profile_format_changed") => "Định dạng hồ sơ DeepSeek Harness đã đổi",
         ("vi", "profile_missing") => "Không tìm thấy hồ sơ DeepSeek Harness",
         ("vi", "failure_undecidable") => "Một số lỗi không thể đánh giá",
@@ -1558,7 +1545,6 @@ fn text_for(locale: &str, key: &str) -> &'static str {
         ("es", "install") => "Instalar",
         ("es", "uninstall") => "Desinstalar",
         ("es", "no_agents") => "No se encontraron agentes en ejecución",
-        ("es", "hidden_sessions") => "conversaciones más ocultas",
         ("es", "profile_format_changed") => "El formato del perfil de DeepSeek Harness cambió",
         ("es", "profile_missing") => "No se encontró el perfil de DeepSeek Harness",
         ("es", "failure_undecidable") => "Algunos fallos no se pudieron evaluar",
@@ -1657,7 +1643,6 @@ fn text_for(locale: &str, key: &str) -> &'static str {
         ("fr", "install") => "Installer",
         ("fr", "uninstall") => "Désinstaller",
         ("fr", "no_agents") => "Aucun agent en cours d'exécution",
-        ("fr", "hidden_sessions") => "conversations masquées",
         ("fr", "profile_format_changed") => "Le format du profil DeepSeek Harness a changé",
         ("fr", "profile_missing") => "Profil DeepSeek Harness introuvable",
         ("fr", "failure_undecidable") => "Certains échecs n'ont pas pu être évalués",
@@ -1756,7 +1741,6 @@ fn text_for(locale: &str, key: &str) -> &'static str {
         ("it", "install") => "Installa",
         ("it", "uninstall") => "Disinstalla",
         ("it", "no_agents") => "Nessun agente in esecuzione",
-        ("it", "hidden_sessions") => "conversazioni nascoste",
         ("it", "profile_format_changed") => "Il formato del profilo DeepSeek Harness è cambiato",
         ("it", "profile_missing") => "Profilo DeepSeek Harness non trovato",
         ("it", "failure_undecidable") => "Alcuni errori non sono stati valutabili",
@@ -1855,7 +1839,6 @@ fn text_for(locale: &str, key: &str) -> &'static str {
         ("de", "install") => "Installieren",
         ("de", "uninstall") => "Deinstallieren",
         ("de", "no_agents") => "Keine laufenden Agenten gefunden",
-        ("de", "hidden_sessions") => "weitere Unterhaltungen ausgeblendet",
         ("de", "profile_format_changed") => "Format des DeepSeek-Harness-Profils geändert",
         ("de", "profile_missing") => "Kein DeepSeek-Harness-Profil gefunden",
         ("de", "failure_undecidable") => "Einige Fehler waren nicht bewertbar",
@@ -1954,7 +1937,6 @@ fn text_for(locale: &str, key: &str) -> &'static str {
         ("ru", "install") => "Установить",
         ("ru", "uninstall") => "Удалить",
         ("ru", "no_agents") => "Запущенных агентов не найдено",
-        ("ru", "hidden_sessions") => "бесед скрыто",
         ("ru", "profile_format_changed") => "Формат профиля DeepSeek Harness изменился",
         ("ru", "profile_missing") => "Профиль DeepSeek Harness не найден",
         ("ru", "failure_undecidable") => "Часть сбоев не удалось оценить",
@@ -2053,7 +2035,6 @@ fn text_for(locale: &str, key: &str) -> &'static str {
         ("tr", "install") => "Yükle",
         ("tr", "uninstall") => "Kaldır",
         ("tr", "no_agents") => "Çalışan ajan bulunamadı",
-        ("tr", "hidden_sessions") => "konuşma gizlendi",
         ("tr", "profile_format_changed") => "DeepSeek Harness profil biçimi değişti",
         ("tr", "profile_missing") => "DeepSeek Harness profili bulunamadı",
         ("tr", "failure_undecidable") => "Bazı hatalar değerlendirilemedi",
@@ -2151,10 +2132,9 @@ fn text_for(locale: &str, key: &str) -> &'static str {
         (_, "claude_error_executable") => "无法获取应用程序路径",
         (_, "install") => "安装",
         (_, "uninstall") => "卸载",
-        (_, "hidden_sessions") => "個會話未顯示",
-        (_, "profile_format_changed") => "DeepSeek Harness 設定檔格式已變更",
-        (_, "profile_missing") => "找不到 DeepSeek Harness 設定檔",
-        (_, "failure_undecidable") => "部分失敗無法判定",
+        (_, "profile_format_changed") => "DeepSeek Harness 配置文件格式已变更",
+        (_, "profile_missing") => "找不到 DeepSeek Harness 配置文件",
+        (_, "failure_undecidable") => "部分失败无法判定",
         (_, "no_agents") => "未发现运行中的 Agent",
         (_, "context_used") => "已用",
         (_, "context_total") => "总计",
@@ -2556,7 +2536,7 @@ mod tests {
         "deepseek",
     ];
 
-    const TEXT_KEYS: [&str; 118] = [
+    const TEXT_KEYS: [&str; 117] = [
         "install_xdg_utils",
         "uninstall_xdg_utils",
         "xdg_install_prompt",
@@ -2603,7 +2583,6 @@ mod tests {
         "window_12h",
         "window_24h",
         "window_all",
-        "hidden_sessions",
         "profile_format_changed",
         "profile_missing",
         "failure_undecidable",

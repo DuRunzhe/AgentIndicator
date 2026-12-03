@@ -31,10 +31,6 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-/// Upper bound on the composer rows one scan adds to the menu. A composer that
-/// needs the user (waiting, error, working) sorts ahead of the cap.
-const MAX_ROWS: usize = 8;
-
 /// One composer ready for the menu.
 #[derive(Clone, Debug)]
 pub struct DesktopSession {
@@ -67,21 +63,17 @@ struct Signature {
 }
 
 impl CursorDesktopAnalyzer {
-    /// The live composer rows, most actionable first, and how many the row cap
-    /// left out. `window` decides how long a finished composer keeps its row;
-    /// a composer that needs the user is always listed.
-    pub fn overview(&mut self, window: Option<Duration>) -> (Vec<DesktopSession>, usize) {
+    /// The live composer rows, most actionable first. `window` decides how long
+    /// a finished composer keeps its row; a composer that needs the user is
+    /// always listed, and every composer the window keeps is a row of its own.
+    pub fn overview(&mut self, window: Option<Duration>) -> Vec<DesktopSession> {
         let Some(root) = user_dir() else {
-            return (Vec::new(), 0);
+            return Vec::new();
         };
         self.overview_at(&root, window)
     }
 
-    fn overview_at(
-        &mut self,
-        root: &Path,
-        window: Option<Duration>,
-    ) -> (Vec<DesktopSession>, usize) {
+    fn overview_at(&mut self, root: &Path, window: Option<Duration>) -> Vec<DesktopSession> {
         let signature = signature(root, window);
         let sessions = if self
             .cache
@@ -114,11 +106,7 @@ impl CursorDesktopAnalyzer {
     }
 
     #[cfg(test)]
-    fn overview_in(
-        &mut self,
-        root: &Path,
-        window: Option<Duration>,
-    ) -> (Vec<DesktopSession>, usize) {
+    fn overview_in(&mut self, root: &Path, window: Option<Duration>) -> Vec<DesktopSession> {
         self.overview_at(root, window)
     }
 }
@@ -134,7 +122,7 @@ fn listed(
     sessions: &[DesktopSession],
     window: Option<Duration>,
     now: SystemTime,
-) -> (Vec<DesktopSession>, usize) {
+) -> Vec<DesktopSession> {
     let mut sessions: Vec<DesktopSession> = sessions
         .iter()
         .filter(|session| needs_attention(session.state) || within(session.updated, window, now))
@@ -146,9 +134,7 @@ fn listed(
             .then_with(|| right.updated.cmp(&left.updated))
             .then_with(|| left.id.cmp(&right.id))
     });
-    let hidden = sessions.len().saturating_sub(MAX_ROWS);
-    sessions.truncate(MAX_ROWS);
-    (sessions, hidden)
+    sessions
 }
 
 fn needs_attention(state: AgentState) -> bool {
@@ -936,8 +922,7 @@ mod tests {
             "/Users/me/project",
             json!({"allComposers": [header("c1", "Fix the parser", false)]}),
         );
-        let (sessions, hidden) = CursorDesktopAnalyzer::default().overview_in(&root, None);
-        assert_eq!(hidden, 0);
+        let sessions = CursorDesktopAnalyzer::default().overview_in(&root, None);
         assert_eq!(sessions.len(), 1);
         let session = &sessions[0];
         assert_eq!(session.state, AgentState::Ready);
@@ -966,7 +951,7 @@ mod tests {
             "/p",
             json!({"allComposers": [header("c1", "Fix", false)]}),
         );
-        let (sessions, _) = CursorDesktopAnalyzer::default().overview_in(&root, None);
+        let sessions = CursorDesktopAnalyzer::default().overview_in(&root, None);
         assert_eq!(sessions[0].state, AgentState::Working);
 
         let (root, connection) = fixture("tool");
@@ -986,7 +971,7 @@ mod tests {
             "/p",
             json!({"allComposers": [header("c1", "Run", false)]}),
         );
-        let (sessions, _) = CursorDesktopAnalyzer::default().overview_in(&root, None);
+        let sessions = CursorDesktopAnalyzer::default().overview_in(&root, None);
         assert_eq!(sessions[0].state, AgentState::Working);
 
         // The same started tool under an aborted turn is stale: Cursor writes
@@ -1011,7 +996,7 @@ mod tests {
             "/p",
             json!({"allComposers": [header("c1", "Stopped", false)]}),
         );
-        let (sessions, _) = CursorDesktopAnalyzer::default().overview_in(&root, None);
+        let sessions = CursorDesktopAnalyzer::default().overview_in(&root, None);
         assert_eq!(sessions[0].state, AgentState::Ready);
     }
 
@@ -1029,7 +1014,7 @@ mod tests {
             "/p",
             json!({"allComposers": [header("c1", "Deploy", true)]}),
         );
-        let (sessions, _) = CursorDesktopAnalyzer::default().overview_in(&root, None);
+        let sessions = CursorDesktopAnalyzer::default().overview_in(&root, None);
         assert_eq!(sessions[0].state, AgentState::Waiting);
     }
 
@@ -1048,7 +1033,7 @@ mod tests {
             "/p",
             json!({"allComposers": [header("c1", "Stop", false)]}),
         );
-        let (sessions, _) = CursorDesktopAnalyzer::default().overview_in(&root, None);
+        let sessions = CursorDesktopAnalyzer::default().overview_in(&root, None);
         assert_eq!(sessions[0].state, AgentState::Ready);
 
         let (root, connection) = fixture("failed");
@@ -1064,7 +1049,7 @@ mod tests {
             "/p",
             json!({"allComposers": [header("c1", "Fail", false)]}),
         );
-        let (sessions, _) = CursorDesktopAnalyzer::default().overview_in(&root, None);
+        let sessions = CursorDesktopAnalyzer::default().overview_in(&root, None);
         assert_eq!(sessions[0].state, AgentState::Error);
     }
 
@@ -1089,7 +1074,7 @@ mod tests {
             "/p",
             json!({"allComposers": [header("c1", "Fix", false)]}),
         );
-        let (sessions, _) = CursorDesktopAnalyzer::default().overview_in(&root, None);
+        let sessions = CursorDesktopAnalyzer::default().overview_in(&root, None);
         assert_eq!(sessions[0].state, AgentState::WaitingReply);
 
         let (root, connection) = fixture("read-question");
@@ -1111,7 +1096,7 @@ mod tests {
             "/p",
             json!({"allComposers": [header("c1", "Fix", false)]}),
         );
-        let (sessions, _) = CursorDesktopAnalyzer::default().overview_in(&root, None);
+        let sessions = CursorDesktopAnalyzer::default().overview_in(&root, None);
         assert_eq!(sessions[0].state, AgentState::Ready);
     }
 
@@ -1133,7 +1118,7 @@ mod tests {
             "composerData:child",
             &composer("child", "completed", "Child"),
         );
-        let (sessions, _) = CursorDesktopAnalyzer::default().overview_in(&root, None);
+        let sessions = CursorDesktopAnalyzer::default().overview_in(&root, None);
         assert_eq!(sessions.len(), 1, "{sessions:?}");
         assert_eq!(sessions[0].id, "parent");
     }
@@ -1155,7 +1140,7 @@ mod tests {
             "/p",
             json!({"allComposers": [header("old", "Old", false), header("working", "Working", false)]}),
         );
-        let (sessions, _) =
+        let sessions =
             CursorDesktopAnalyzer::default().overview_in(&root, Some(Duration::from_secs(3600)));
         assert_eq!(sessions.len(), 1, "{sessions:?}");
         assert_eq!(sessions[0].id, "working");
@@ -1176,7 +1161,7 @@ mod tests {
             "/p",
             json!({"allComposers": [header("c1", "No order", false)]}),
         );
-        let (sessions, _) = CursorDesktopAnalyzer::default().overview_in(&root, None);
+        let sessions = CursorDesktopAnalyzer::default().overview_in(&root, None);
         assert_eq!(sessions[0].state, AgentState::Ready);
         assert_eq!(sessions[0].title.as_deref(), Some("No order"));
     }
