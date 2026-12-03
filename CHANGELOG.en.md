@@ -8,6 +8,12 @@ This file is generated from the commit history by
 [git-cliff](https://git-cliff.org). Do not edit it by hand.
 The Chinese edition is [CHANGELOG.md](CHANGELOG.md).
 
+## [0.2.48-alpha.1] - 2026-12-03
+
+### Fixed
+
+- Never hide conversations the display range keeps
+
 ## [0.2.47] - 2026-11-25
 
 ### Fixed
