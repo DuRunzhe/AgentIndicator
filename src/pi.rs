@@ -22,6 +22,9 @@ pub struct PiFacts {
     pub state: Option<AgentState>,
     pub model: Option<String>,
     pub context: Option<ContextUsage>,
+    /// The conversation title: pi does not name a session, so the first user
+    /// message stands in, matching how the other agents label their rows.
+    pub title: Option<String>,
 }
 
 /// One live pi process that the detector found in a directory.
@@ -107,7 +110,8 @@ impl PiAnalyzer {
                 return Some(cached.facts.clone());
             }
         }
-        let facts = parse_signals(&read_tail(session)?, agent_dir);
+        let mut facts = parse_signals(&read_tail(session)?, agent_dir);
+        facts.title = session_title(session);
         self.cache.insert(
             session.to_path_buf(),
             Cached {
@@ -243,7 +247,84 @@ fn assign_sessions(live: &[LiveSession], candidates: &[Candidate]) -> Vec<Option
             .iter()
             .position(|candidate| written_while_alive(&candidates[*candidate], &live[index]))
         {
-            claims[index] = Some(free.remove(position));
+            // Mark the file claimed: the `/new` pass below asks the same
+            // question, and a file that step 2 took without recording it looked
+            // free again there, so one session could end up on two processes.
+            let candidate = free.remove(position);
+            claimed[candidate] = true;
+            claims[index] = Some(candidate);
+        }
+    }
+
+    // 3. `/new` keeps the process alive while it moves to a brand-new session
+    //    file, so the file anchored in step 1 is no longer being written and
+    //    the later file the process created stays unclaimed. Rebind such a
+    //    process to the newest later session it could have created; without
+    //    this the row keeps showing the pre-`/new` model, context and state.
+    //    Newest processes pick first, mirroring the recency pass.
+    let mut order: Vec<usize> = (0..live.len()).collect();
+    order.sort_by_key(|index| std::cmp::Reverse(live[*index].started));
+    for index in order {
+        let Some(previous) = claims[index] else {
+            continue;
+        };
+        let mut best: Option<usize> = None;
+        for (candidate, file) in candidates.iter().enumerate() {
+            if claimed[candidate]
+                || file.created <= candidates[previous].created
+                // The `/new` session is the one now being written, so it must
+                // be at least as fresh as the abandoned startup session.
+                || file.modified <= candidates[previous].modified
+            {
+                continue;
+            }
+            // Only a session that appeared at or after this process started can
+            // be one the process created; a file that clearly predates it
+            // belongs to an earlier run.
+            if unix_seconds(live[index].started).saturating_sub(unix_seconds(file.created))
+                > RECENT_WRITE_TOLERANCE_SECONDS
+            {
+                continue;
+            }
+            if !written_while_alive(file, &live[index]) {
+                continue;
+            }
+            if best.is_none_or(|current| file.created > candidates[current].created) {
+                best = Some(candidate);
+            }
+        }
+        if let Some(candidate) = best {
+            claimed[previous] = false;
+            claims[index] = Some(candidate);
+            claimed[candidate] = true;
+        }
+    }
+
+    // 4. `/new` moves forward in time, but a resume can move the other way:
+    //    pi creates its startup session file and then opens an older
+    //    conversation, so the anchored file freezes while the older one keeps
+    //    growing. Creation time keeps pointing at that frozen file, whose tail
+    //    question then reports a state the live conversation already left
+    //    behind. With no sibling to confuse, the file written most recently is
+    //    the one in use, so follow it.
+    if live.len() == 1 {
+        if let Some(previous) = claims[0] {
+            let newer = candidates
+                .iter()
+                .enumerate()
+                .filter(|(index, file)| {
+                    *index != previous
+                        && !claimed[*index]
+                        && file.modified > candidates[previous].modified
+                        && written_while_alive(file, &live[0])
+                })
+                .max_by_key(|(_, file)| file.modified)
+                .map(|(index, _)| index);
+            if let Some(candidate) = newer {
+                claimed[previous] = false;
+                claimed[candidate] = true;
+                claims[0] = Some(candidate);
+            }
         }
     }
     claims
@@ -301,6 +382,39 @@ fn civil_seconds(year: i64, month: i64, day: i64, hour: i64, minute: i64, second
     let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
     let days = era * 146097 + day_of_era - 719468;
     days * 86_400 + hour * 3_600 + minute * 60 + second
+}
+
+/// The conversation title for a pi session: its first user message.
+///
+/// Pi writes the message that opens a conversation near the top of the file and
+/// never repeats it, so a long conversation's 2 MB tail no longer reaches it.
+/// Only the head is read, and only when the session file changed.
+fn session_title(path: &Path) -> Option<String> {
+    let mut file = File::open(path).ok()?;
+    let mut bytes = vec![0u8; 64 * 1024];
+    let read = file.read(&mut bytes).ok()?;
+    bytes.truncate(read);
+    let text = String::from_utf8_lossy(&bytes);
+    for line in text.lines() {
+        let Ok(entry) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if entry["type"] != "message" || entry["message"]["role"] != "user" {
+            continue;
+        }
+        let content = &entry["message"]["content"];
+        let text = content.as_str().map(str::to_owned).or_else(|| {
+            content
+                .as_array()?
+                .iter()
+                .find_map(|block| block["text"].as_str().map(str::to_owned))
+        })?;
+        let title = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !title.is_empty() {
+            return Some(title.chars().take(24).collect());
+        }
+    }
+    None
 }
 
 fn read_tail(path: &Path) -> Option<String> {
@@ -565,6 +679,32 @@ mod tests {
     }
 
     #[test]
+    fn a_session_title_is_the_first_user_message() {
+        let dir = scratch_dir("pi-title");
+        let path = dir.join("session.jsonl");
+        std::fs::write(
+            &path,
+            concat!(
+                r#"{"type":"session","id":"x"}"#,
+                "\n",
+                r#"{"type":"message","message":{"role":"assistant","content":[{"type":"text","text":"hi"}]}}"#,
+                "\n",
+                r#"{"type":"message","message":{"role":"user","content":[{"type":"text","text":"  修复   登录   标题  "}]}}"#,
+                "\n",
+                r#"{"type":"message","message":{"role":"user","content":[{"type":"text","text":"第二条"}]}}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        assert_eq!(session_title(&path).as_deref(), Some("修复 登录 标题"));
+        // A session still at the empty prompt has no title to show.
+        let bare = dir.join("bare.jsonl");
+        std::fs::write(&bare, "{\"type\":\"session\"}\n").unwrap();
+        assert_eq!(session_title(&bare), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn encodes_project_key() {
         assert_eq!(
             encode_project_key(Path::new("/Users/a/project")),
@@ -719,6 +859,39 @@ mod tests {
     }
 
     #[test]
+    fn a_resumed_session_is_not_shared_by_two_processes() {
+        // The reported shape: an old pi process anchored its startup session, a
+        // newer process resumed the session that is being written now, and a
+        // third session sits in between. The `/new` pass gives the old process
+        // the intermediate file; before the recency pass recorded its claim it
+        // could also hand it the resumed one, and both rows then showed the same
+        // title, model and context.
+        let day = 86_400;
+        let sessions = [
+            candidate(4 * day + 3_600, 4 * day), // c0: dead conversation
+            candidate(4 * day, 4 * day - 120),   // c1: the old process's own session
+            candidate(3 * day, 3 * day),         // c2: the one it moved to later
+            candidate(2 * day, 1),               // c3: resumed and written right now
+        ];
+        let processes = [live(4 * day), live(3 * 3_600)];
+        let claims = assign_sessions(&processes, &sessions);
+        assert_eq!(
+            claims[0],
+            Some(2),
+            "the old process keeps its later session"
+        );
+        assert_eq!(
+            claims[1],
+            Some(3),
+            "the resumed session stays with its writer"
+        );
+        assert_ne!(
+            claims[0], claims[1],
+            "two live processes must never report one session"
+        );
+    }
+
+    #[test]
     fn each_live_pi_keeps_its_own_session() {
         // Mirror the reported bug: two pi processes share a directory. The one
         // started most recently created a fresh session and is now writing it,
@@ -813,5 +986,68 @@ mod tests {
         let own = candidate(20, 1);
         let claims = assign_sessions(&[live(15)], &[stale, own]);
         assert_eq!(claims[0], Some(1), "own anchored file wins over stale file");
+    }
+
+    #[test]
+    fn new_command_rebinds_the_process_to_its_later_session() {
+        // Regression: `/new` keeps the same OS process but starts a session
+        // file far outside the startup anchor window. The process must follow
+        // the later file instead of staying pinned to its startup session.
+        let startup = candidate(55 * 60, 23 * 60);
+        let after_new = candidate(16 * 60, 1);
+        let claims = assign_sessions(&[live(55 * 60)], &[startup, after_new]);
+        assert_eq!(claims[0], Some(1), "`/new` session takes over the process");
+    }
+
+    #[test]
+    fn older_unclaimed_files_are_not_adopted_as_a_new_session() {
+        // The rebind only follows files created after the process's current
+        // session; an unclaimed leftover from an earlier run must not be
+        // mistaken for a `/new` session.
+        let startup = candidate(55 * 60, 23 * 60);
+        let earlier = candidate(3 * 86_400, 40 * 60);
+        let claims = assign_sessions(&[live(55 * 60)], &[startup, earlier]);
+        assert_eq!(claims[0], Some(0), "leftover file must not be adopted");
+    }
+
+    #[test]
+    fn a_new_session_does_not_steal_a_claimed_file() {
+        // A process that is still bound to its own live file must not steal a
+        // file another live process anchored to, even though it appeared after
+        // the older process started.
+        let older_own = candidate(200, 150);
+        let newer_own = candidate(30, 1);
+        let sessions = [older_own, newer_own];
+        let claims = assign_sessions(&[live(200), live(30)], &sessions);
+        assert_eq!(claims[0], Some(0), "older process keeps its own file");
+        assert_eq!(claims[1], Some(1), "newer process keeps its own file");
+    }
+
+    #[test]
+    fn dormant_unclaimed_files_are_not_adopted_as_a_new_session() {
+        // An unclaimed file that appeared after the process started but is no
+        // longer being written is not the active `/new` session; only a file
+        // fresher than the current one may take over.
+        let current = candidate(200, 150);
+        let dormant = candidate(100, 180);
+        let claims = assign_sessions(&[live(200)], &[current, dormant]);
+        assert_eq!(claims[0], Some(0), "dormant file must not take over");
+    }
+
+    #[test]
+    fn a_resumed_conversation_outranks_the_frozen_startup_session() {
+        // Regression: pi created a fresh session file at startup and then
+        // resumed a much older conversation, so the startup file stopped being
+        // written while the resumed file kept growing. Anchoring by creation
+        // time pinned the process to the frozen file, whose tail question
+        // reported WaitingReply for a session that was in fact working.
+        let startup = candidate(20 * 60, 18 * 60);
+        let resumed = candidate(6 * 86_400, 1);
+        let claims = assign_sessions(&[live(20 * 60)], &[startup, resumed]);
+        assert_eq!(
+            claims[0],
+            Some(1),
+            "the file still being written is the live session"
+        );
     }
 }

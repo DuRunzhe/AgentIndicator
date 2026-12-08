@@ -17,6 +17,11 @@ pub struct ProcessRecord {
     /// meaningful; its leading token can end mid-path when the path contains a
     /// space.
     pub command: String,
+    /// CPU usage percentage from `ps pcpu=`. On macOS this is a decaying
+    /// average over roughly the last minute, which is fine for a tray monitor.
+    pub cpu: f32,
+    /// Resident set size in bytes, converted from `ps rss=` (1024-byte blocks).
+    pub memory_bytes: u64,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -34,7 +39,16 @@ struct CachedMetadata {
     value: ProcessMetadata,
     checked_at: Instant,
     retry_soon: bool,
+    rollout_checked_at: Option<Instant>,
 }
+
+// Rollout files can be added to an already-running host process when the user
+// opens or resumes a Codex conversation. Keep this at the monitor cadence so
+// those sessions become visible without waiting for the long-lived process
+// metadata cache to expire.
+const METADATA_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
+const INCOMPLETE_METADATA_RETRY_INTERVAL: Duration = Duration::from_secs(2);
+const ROLLOUT_REFRESH_INTERVAL: Duration = Duration::from_secs(2);
 
 impl MacProcessSource {
     pub fn processes(&self) -> Vec<ProcessRecord> {
@@ -42,7 +56,7 @@ impl MacProcessSource {
         // requested: nothing consumes it, and ps would otherwise spend time on
         // terminal lookups for every process on the system.
         let Ok(output) = Command::new("/bin/ps")
-            .args(["-axo", "pid=,ppid=,etime=,command="])
+            .args(["-axo", "pid=,ppid=,etime=,pcpu=,rss=,command="])
             .output()
         else {
             return vec![];
@@ -82,12 +96,12 @@ impl MacProcessSource {
             .filter(|pid| match self.metadata.get(pid) {
                 // A newly created/resumed process often races its first lsof
                 // read. Retry incomplete bindings at the monitor cadence rather
-                // than leaving a Codex rollout/cwd unavailable for 30 seconds.
+                // than leaving the Codex rollout/cwd unavailable across scans.
                 None => true,
                 Some(cached) if cached.retry_soon => {
-                    cached.checked_at.elapsed() >= Duration::from_secs(2)
+                    cached.checked_at.elapsed() >= INCOMPLETE_METADATA_RETRY_INTERVAL
                 }
-                Some(cached) => cached.checked_at.elapsed() >= Duration::from_secs(30),
+                Some(cached) => cached.checked_at.elapsed() >= METADATA_REFRESH_INTERVAL,
             })
             .collect();
         if !missing.is_empty() {
@@ -107,6 +121,10 @@ impl MacProcessSource {
                         value,
                         checked_at: now,
                         retry_soon,
+                        // The initial metadata read already includes rollout
+                        // handles; schedule the targeted follow-up from the
+                        // next monitor tick instead of issuing two lsof calls.
+                        rollout_checked_at: Some(now),
                     },
                 );
             }
@@ -122,6 +140,39 @@ impl MacProcessSource {
                     .map(|cached| (*pid, cached.value.clone()))
             })
             .collect()
+    }
+
+    /// Refresh only rollout handles for Codex process trees. Codex hosts can
+    /// open a new session while their process stays alive, so this is kept at
+    /// the monitor cadence without making every agent pay for a high-frequency
+    /// lsof call.
+    pub fn refresh_codex_rollouts(&mut self, pids: &[u32]) {
+        let now = Instant::now();
+        let due: Vec<_> = pids
+            .iter()
+            .copied()
+            .filter(|pid| {
+                self.metadata
+                    .get(pid)
+                    .and_then(|cached| cached.rollout_checked_at)
+                    .is_none_or(|at| at.elapsed() >= ROLLOUT_REFRESH_INTERVAL)
+            })
+            .collect();
+        if due.is_empty() {
+            return;
+        }
+        let fresh = read_lsof_metadata(&due);
+        for pid in due {
+            let Some(cached) = self.metadata.get_mut(&pid) else {
+                continue;
+            };
+            // Keep cwd from the slower metadata pass, but replace rollout
+            // handles so sessions opened by a long-lived host appear quickly.
+            if let Some(metadata) = fresh.get(&pid) {
+                cached.value.files = metadata.files.clone();
+            }
+            cached.rollout_checked_at = Some(now);
+        }
     }
 }
 
@@ -158,6 +209,9 @@ fn parse_process_line(line: &str, executables: &HashMap<u32, String>) -> Option<
     let pid = fields.next()?.parse().ok()?;
     let ppid = fields.next()?.parse().ok()?;
     let uptime = parse_etime(fields.next()?)?;
+    let cpu = fields.next()?.parse().unwrap_or(0.0);
+    // `rss` is reported in 1024-byte blocks on macOS/BSD.
+    let memory_bytes = fields.next()?.parse::<u64>().ok()?.saturating_mul(1024);
     let command = fields.collect::<Vec<_>>().join(" ");
     if command.is_empty() {
         return None;
@@ -177,6 +231,8 @@ fn parse_process_line(line: &str, executables: &HashMap<u32, String>) -> Option<
         uptime,
         executable,
         command,
+        cpu,
+        memory_bytes,
     })
 }
 
@@ -256,18 +312,24 @@ mod tests {
     #[test]
     fn parses_ps_snapshot_line() {
         let executables = HashMap::from([(42, "/opt/bin/codex".to_owned())]);
-        let record =
-            parse_process_line("42 1 01:02 /opt/bin/codex resume thread-id", &executables).unwrap();
+        let record = parse_process_line(
+            "42 1 01:02 3.5 20480 /opt/bin/codex resume thread-id",
+            &executables,
+        )
+        .unwrap();
         assert_eq!(record.pid, 42);
         assert_eq!(record.ppid, 1);
         assert_eq!(record.uptime, Duration::from_secs(62));
         assert_eq!(record.executable, "/opt/bin/codex");
         assert_eq!(record.command, "/opt/bin/codex resume thread-id");
+        assert_eq!(record.cpu, 3.5);
+        assert_eq!(record.memory_bytes, 20480 * 1024);
     }
 
     #[test]
     fn falls_back_to_the_command_token_when_comm_is_missing() {
-        let record = parse_process_line("42 1 01:02 /opt/bin/codex", &HashMap::new()).unwrap();
+        let record =
+            parse_process_line("42 1 01:02 0.0 0 /opt/bin/codex", &HashMap::new()).unwrap();
         assert_eq!(record.executable, "/opt/bin/codex");
     }
 

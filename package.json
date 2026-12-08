@@ -1,10 +1,10 @@
 {
   "name": "agent-status-indicator",
-  "version": "0.2.24-alpha.2",
-  "description": "Native tray monitor for Claude Code, Codex and OpenCode",
+  "version": "0.2.48-alpha.2",
+  "description": "Native cross-platform tray monitor for AI coding agents",
   "license": "Apache-2.0",
   "bin": { "agent-status-indicator": "npm/bin.js" },
-  "files": ["npm/bin.js", "bin/**", "app/**", "README.md", "README.en.md", "TESTING.md"],
+  "files": ["npm/bin.js", "bin/**", "app/**", "README.md", "README.en.md", "TESTING.md", "CHANGELOG.md", "CHANGELOG.en.md"],
   "os": ["darwin", "linux", "win32"],
   "cpu": ["x64", "arm64"]
 }

@@ -8,6 +8,7 @@
 
 use crossbeam_channel::{bounded, Receiver, Sender};
 use std::{
+    cmp::Ordering,
     fs,
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -27,6 +28,15 @@ pub enum CheckOutcome {
     UpToDate,
     Available(String),
     Failed(String),
+}
+
+/// Release channel a check follows. `Stable` is what the menu's update button
+/// tracks; `Alpha` additionally considers pre-release tags, so a user who
+/// explicitly asked for one is not left behind between stable releases.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Channel {
+    Stable,
+    Alpha,
 }
 
 /// Phase of an install, mirrored into the progress dialog.
@@ -53,10 +63,10 @@ pub enum Message {
 }
 
 /// Asks GitHub for the newest release on a background thread.
-pub fn spawn_check() -> Receiver<CheckOutcome> {
+pub fn spawn_check(channel: Channel) -> Receiver<CheckOutcome> {
     let (tx, rx) = bounded(1);
     thread::spawn(move || {
-        let _ = tx.send(check());
+        let _ = tx.send(check_channel(channel));
     });
     rx
 }
@@ -82,24 +92,89 @@ pub fn restart(executable: &Path) {
         .spawn();
 }
 
-/// Asks GitHub for the newest release synchronously. Exposed for diagnostics.
+/// Asks GitHub for the newest stable release synchronously. Exposed for
+/// diagnostics.
 pub fn check() -> CheckOutcome {
-    let url = format!("https://api.github.com/repos/{REPOSITORY_SLUG}/releases/latest");
-    let Some(body) = curl_text(&url, 15) else {
-        return CheckOutcome::Failed("latest release is unreachable".into());
+    check_channel(Channel::Stable)
+}
+
+/// Asks GitHub for the newest release on `channel` synchronously.
+pub fn check_channel(channel: Channel) -> CheckOutcome {
+    let url = releases_url(channel);
+    let version = match channel {
+        // `releases/latest` redirects to the newest tag; only the location
+        // matters, so a HEAD request is enough.
+        Channel::Stable => curl_redirect_tag(&url, check_timeout(channel)),
+        // Pre-releases never reach that redirect; the Atom feed lists them.
+        Channel::Alpha => {
+            curl_text(&url, check_timeout(channel)).and_then(|body| newest_tag(&body))
+        }
     };
-    let version = serde_json::from_str::<serde_json::Value>(&body)
-        .ok()
-        .and_then(|value| {
-            value["tag_name"]
-                .as_str()
-                .map(|tag| tag.trim_start_matches('v').to_owned())
-        });
-    match version {
-        Some(version) if is_newer(&version, CURRENT_VERSION) => CheckOutcome::Available(version),
-        Some(_) => CheckOutcome::UpToDate,
-        None => CheckOutcome::Failed("latest release response was not understood".into()),
+    let Some(version) = version else {
+        return CheckOutcome::Failed("the release list is unreachable".into());
+    };
+    if is_newer(&version, CURRENT_VERSION) {
+        CheckOutcome::Available(version)
+    } else {
+        CheckOutcome::UpToDate
     }
+}
+
+fn releases_url(channel: Channel) -> String {
+    match channel {
+        // GitHub redirects this to the newest non-prerelease tag, which is
+        // exactly the stable channel's contract. Reading the redirect keeps
+        // the check off the REST API: its 60 anonymous requests per hour are
+        // shared by everyone behind the same egress address, and exhausting
+        // them made the check report "unreachable" while the release was
+        // right there.
+        Channel::Stable => format!("https://github.com/{REPOSITORY_SLUG}/releases/latest"),
+        // A pre-release only appears in the feed. Ten entries are about 17 KB
+        // and always contain the newest releases; the version ordering in
+        // `newest_tag` still decides the pick.
+        Channel::Alpha => format!("https://github.com/{REPOSITORY_SLUG}/releases.atom"),
+    }
+}
+
+/// How long a check may take. The feed is larger than the redirect, and a
+/// truncated download must not be mistaken for a release list without
+/// pre-releases.
+fn check_timeout(channel: Channel) -> u64 {
+    match channel {
+        Channel::Stable => 15,
+        Channel::Alpha => 30,
+    }
+}
+
+/// Newest tag in the releases Atom feed. The feed arrives newest-first, but
+/// ordering by version keeps the pick correct when a backport is published
+/// after a later release.
+fn newest_tag(body: &str) -> Option<String> {
+    const MARKER: &str = "/releases/tag/";
+    let mut newest: Option<&str> = None;
+    let mut rest = body;
+    while let Some(index) = rest.find(MARKER) {
+        rest = &rest[index + MARKER.len()..];
+        let end = rest
+            .find(|character: char| matches!(character, '"' | '\'' | '<' | '>' | '?' | '#' | ' '))
+            .unwrap_or(rest.len());
+        let tag = &rest[..end];
+        if !tag.is_empty()
+            && newest.is_none_or(|best| compare_versions(tag, best) == Ordering::Greater)
+        {
+            newest = Some(tag);
+        }
+    }
+    newest.map(|tag| tag.trim_start_matches('v').to_owned())
+}
+
+/// The tag in a `…/releases/tag/<tag>` URL.
+fn tag_from_release_url(url: &str) -> Option<String> {
+    let rest = url.trim().split("/releases/tag/").nth(1)?;
+    let tag = rest
+        .split(|character: char| matches!(character, '/' | '?' | '#' | ' ' | '\n'))
+        .next()?;
+    (!tag.is_empty()).then(|| tag.trim_start_matches('v').to_owned())
 }
 
 fn install(version: &str, tx: &Sender<Message>) -> Result<PathBuf, String> {
@@ -363,6 +438,39 @@ fn curl_text(url: &str, timeout: u64) -> Option<String> {
     }
 }
 
+/// The tag a redirect lands on, without downloading the page it lands on.
+fn curl_redirect_tag(url: &str, timeout: u64) -> Option<String> {
+    let output = Command::new("curl")
+        .args([
+            "-fsSIL",
+            "--max-time",
+            &timeout.to_string(),
+            "-o",
+            null_output(),
+            "-w",
+            "%{url_effective}",
+        ])
+        .arg(url)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    tag_from_release_url(&String::from_utf8_lossy(&output.stdout))
+}
+
+/// Where a response body goes when only the headers matter.
+fn null_output() -> &'static str {
+    #[cfg(windows)]
+    {
+        "NUL"
+    }
+    #[cfg(not(windows))]
+    {
+        "/dev/null"
+    }
+}
+
 #[cfg(target_os = "windows")]
 fn sha256(path: &Path) -> Option<String> {
     let output = Command::new("certutil")
@@ -448,27 +556,70 @@ fn executable_name() -> &'static str {
     }
 }
 
-/// Numeric comparison good enough for `x.y.z` release tags. Pre-release
-/// suffixes are ignored because `releases/latest` never returns them.
 fn is_newer(candidate: &str, current: &str) -> bool {
-    fn parts(value: &str) -> Vec<u64> {
-        value
-            .trim_start_matches('v')
-            .split(['.', '-', '+'])
-            .map_while(|part| part.parse::<u64>().ok())
-            .collect()
-    }
-    let candidate = parts(candidate);
-    let current = parts(current);
-    let length = candidate.len().max(current.len());
+    compare_versions(candidate, current) == Ordering::Greater
+}
+
+/// Orders `x.y.z[-pre]` tags the way a release feed does: the numeric parts
+/// first, then a build without a pre-release suffix above any of its
+/// pre-releases, then the dotted pre-release identifiers, numeric ones
+/// compared as numbers so `alpha.10` sorts above `alpha.9`.
+fn compare_versions(candidate: &str, current: &str) -> Ordering {
+    let (candidate_core, candidate_pre) = split_tag(candidate);
+    let (current_core, current_pre) = split_tag(current);
+    let length = candidate_core.len().max(current_core.len());
     for index in 0..length {
-        let left = candidate.get(index).copied().unwrap_or(0);
-        let right = current.get(index).copied().unwrap_or(0);
+        let left = candidate_core.get(index).copied().unwrap_or(0);
+        let right = current_core.get(index).copied().unwrap_or(0);
         if left != right {
-            return left > right;
+            return left.cmp(&right);
         }
     }
-    false
+    match (candidate_pre, current_pre) {
+        (None, None) => Ordering::Equal,
+        (None, Some(_)) => Ordering::Greater,
+        (Some(_), None) => Ordering::Less,
+        (Some(left), Some(right)) => compare_pre_release(left, right),
+    }
+}
+
+fn split_tag(value: &str) -> (Vec<u64>, Option<&str>) {
+    let value = value.trim_start_matches('v');
+    // Build metadata carries no ordering information.
+    let value = value.split('+').next().unwrap_or(value);
+    let (core, pre) = match value.split_once('-') {
+        Some((core, pre)) => (core, Some(pre)),
+        None => (value, None),
+    };
+    let core = core
+        .split('.')
+        .map_while(|part| part.parse::<u64>().ok())
+        .collect();
+    (core, pre)
+}
+
+fn compare_pre_release(candidate: &str, current: &str) -> Ordering {
+    let mut candidate = candidate.split('.');
+    let mut current = current.split('.');
+    loop {
+        match (candidate.next(), current.next()) {
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(left), Some(right)) => {
+                let order = match (left.parse::<u64>(), right.parse::<u64>()) {
+                    (Ok(left), Ok(right)) => left.cmp(&right),
+                    // A numeric identifier sorts below an alphanumeric one.
+                    (Ok(_), Err(_)) => Ordering::Less,
+                    (Err(_), Ok(_)) => Ordering::Greater,
+                    (Err(_), Err(_)) => left.cmp(right),
+                };
+                if order != Ordering::Equal {
+                    return order;
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -489,6 +640,58 @@ mod tests {
     #[test]
     fn strips_the_version_prefix() {
         assert!(is_newer("v0.2.22", "v0.2.21"));
+    }
+
+    #[test]
+    fn ranks_pre_releases_below_their_release() {
+        assert!(is_newer("0.2.34", "0.2.34-alpha.2"));
+        assert!(!is_newer("0.2.34-alpha.2", "0.2.34"));
+        assert!(is_newer("0.2.34-alpha.2", "0.2.34-alpha.1"));
+        assert!(is_newer("0.2.34-alpha.10", "0.2.34-alpha.9"));
+        assert!(!is_newer("0.2.34-alpha.1", "0.2.34-alpha.2"));
+        assert!(is_newer("0.2.34-beta.1", "0.2.34-alpha.2"));
+        // An alpha of a newer version still beats the current stable build.
+        assert!(is_newer("0.2.34-alpha.3", "0.2.33"));
+        assert!(!is_newer("0.2.33", "0.2.34-alpha.2"));
+        assert!(!is_newer("0.2.34-alpha.2", "0.2.34-alpha.2"));
+    }
+
+    #[test]
+    fn checks_github_without_the_anonymous_api_quota() {
+        // The REST API allows 60 anonymous requests per hour per address, which
+        // a shared egress IP exhausts; both endpoints below are served without
+        // a quota. The redirect never carries a pre-release, and the feed is
+        // the only place they appear.
+        assert!(releases_url(Channel::Stable).ends_with("/releases/latest"));
+        assert!(releases_url(Channel::Alpha).ends_with("/releases.atom"));
+        assert!(check_timeout(Channel::Alpha) > check_timeout(Channel::Stable));
+    }
+
+    #[test]
+    fn reads_the_tag_a_redirect_lands_on() {
+        assert_eq!(
+            tag_from_release_url(
+                "https://github.com/DuRunzhe/AgentIndicator/releases/tag/v0.2.37\n"
+            )
+            .as_deref(),
+            Some("0.2.37")
+        );
+        assert_eq!(
+            tag_from_release_url("https://github.com/DuRunzhe/AgentIndicator/releases"),
+            None
+        );
+    }
+
+    #[test]
+    fn picks_the_newest_tag_from_the_release_feed() {
+        let feed = r#"<feed xmlns="http://www.w3.org/2005/Atom">
+            <entry><link rel="alternate" href="https://github.com/DuRunzhe/AgentIndicator/releases/tag/v0.2.34-alpha.1"/></entry>
+            <entry><link rel="alternate" href="https://github.com/DuRunzhe/AgentIndicator/releases/tag/v0.2.33"/></entry>
+            <entry><link rel="alternate" href="https://github.com/DuRunzhe/AgentIndicator/releases/tag/v0.2.34-alpha.2"/></entry>
+        </feed>"#;
+        assert_eq!(newest_tag(feed).as_deref(), Some("0.2.34-alpha.2"));
+        assert_eq!(newest_tag(""), None);
+        assert_eq!(newest_tag("<feed></feed>"), None);
     }
 
     #[test]

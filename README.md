@@ -1,14 +1,36 @@
 # AgentStatusIndicator
 
-**中文** | [English](README.en.md)
+**中文** | [English](README.en.md) | [变更日志](CHANGELOG.md) | [Changelog (EN)](CHANGELOG.en.md)
 
-原生 AI Coding Agent 托盘监控器（macOS 优先，支持 Windows/Linux）。监控 Claude Code、Codex CLI、OpenCode、DeepSeek Harness 与 Pi 等 Coding Agent 的运行状态：进程存活时按项目区分多个会话，在系统托盘汇总展示「等待确认、等待回复、进行中、就绪、异常、已停止」六态；可识别 error、failed、aborted 及断连信号，点击菜单项跳回对应终端或浏览器会话，并在需要人工介入时触发原生系统通知。
+原生 AI Coding Agent 托盘监控器（macOS 优先，支持 Windows/Linux）。监控 Claude Code、Codex CLI、OpenCode、Gemini CLI、Grok CLI、Cursor（编辑器与 `cursor-agent` CLI）、DeepSeek Harness 与 Pi 等 Coding Agent 的运行状态：进程存活时按项目区分多个会话，在系统托盘汇总展示「等待确认、等待回复、进行中、就绪、异常、已停止」六态；可识别 error、failed、aborted 及断连信号，点击菜单项跳回对应终端或浏览器会话，并在需要人工介入时触发原生系统通知。
+
+**DeepSeek Harness 桌面端**：桌面应用（Electron）用一个进程承载所有已打开的会话，因此托盘直接读取该进程所用 profile 的会话投影缓存，把每个活跃会话单独列成一行（标题、项目、模型、上下文占用）。投影缓存看不到的信号从会话事件日志补齐：**未决的确认提示**判为等待确认、**未回答的提问**（工具提问，或一轮结束时助手最后一句是问句）判为等待回复、**失败/断连**判为异常；`approval: never` 的会话识别为自动确认模式，不再重复提醒。等待确认、等待回复、异常的会话始终优先展示，超过 8 行时末尾以灰色「… N 个会话未显示」说明被省略的数量。点击任意一行会**直接切到那个会话**，并按本机实际能力逐级降级：① 原生会话路由 `dsh://session/<id>`（上游 shell 目前只认 `dsh://open`，因此这一级按版本号预判、默认未启用，行上的地址已经是这个形状，上游放行后改一个常量即生效）；② 借助 macOS **辅助功能**在应用侧栏里按下该会话所在的行，并用窗口标题确认切换成功；③ 只把窗口带到前台（`dsh://open`，可还原最小化窗口、重建被关闭的窗口）。第 2 级需要系统授权：这些设置与显示范围一起收在「设置 → DeepSeek Harness」分组里（会话显示范围为子菜单）。权限不给时，分组里那行变成「会话级跳转需要辅助功能授权，点击前往授权」（点它会先弹系统提示再定位到该面板）；授权后同一行变成「打开辅助功能设置」，随时可回到该面板。授权只在**用户主动要这个功能的那一刻**去要：启动托盘不弹任何提示，点击会话行也不会中途插一个确认框，只有打开「会话级跳转」开关（且当前仍未授权）或点击那行授权入口时才触发。且一次点击只出一个界面——macOS 的系统提示是唯一能把本应用写进辅助功能列表的手段，但每个签名只会弹一次，所以**首次**点击只弹系统提示（提示里那个「打开系统设置」按钮直达面板），**之后再点**则直接打开面板。未授权或找不到该会话时只退化为第 3 级。「会话级跳转」开关也在同一分组内，关掉即固定为第 3 级。显示范围**独立配置**：设置里有「ChatGPT / Cursor 会话显示范围」与「DeepSeek Harness」分组内的「会话显示范围」两组，各含 15 分钟 / 1 小时 / 12 小时 / 24 小时（默认）/ 全部；进行中、等待确认、等待回复、异常的会话始终保留。两者在**功能与数据层**各自独立：分别持久化为 `conversation_window` 与 `deepseek_desktop_window`，其中 `conversation_window` 同时送入 ChatGPT 托管会话与 Cursor 编辑器 Composer 会话，`deepseek_desktop_window` 送入 DeepSeek 桌面端会话，两组互不影响。托盘每一行都采用统一格式 `Kind (项目) · 标题`（标题未知时只保留 `Kind (项目)`，标题超过 24 字符截断）；DeepSeek Harness 的终端与桌面端会话不再区分形态——同一会话永远是一行，点击时按当前驱动方决定跳到 `dsh web` 还是桌面端窗口。
 
 源码与发布：<https://github.com/DuRunzhe/AgentIndicator>
 
+## 界面
+
+### 托盘菜单
+
+每行行首是六态状态灯，行文本与灯同色；列表下方是 Token 用量表与设置入口（CPU、内存两行默认关闭，可在“设置 → 显示配置”里打开）。
+
+![托盘菜单（浅色外观）](docs/images/menu-light.png)
+
+深色外观下是同一份菜单，只有行文本整体提亮，图标保持原色。
+
+![托盘菜单（深色外观）](docs/images/menu-dark.png)
+
+### 系统栏
+
+菜单栏只占一个状态项：图标取当前最高优先级的状态，文字是该状态的会话计数，同一时刻只显示其中一种。
+
+![系统栏在各状态下的样子](docs/images/menubar.png)
+
+> 以上不是截图，而是按真实绘制逻辑渲染的示意图；图中项目名、会话标题与数字均为示例。
+
 ## 安装
 
-当前已发布 **v0.2.24-alpha.2**（macOS arm64，Developer ID 签名 + 公证）。x86_64 macOS / Windows / Linux 制品由 [release workflow](.github/workflows/release.yml) 在后续版本自动补齐。
+当前已发布 **v0.2.48-alpha.2**：macOS arm64 为 Developer ID 签名 + 公证的应用包，x86_64 macOS、Windows 以及 Linux（x86_64 / ARM64 两种主流架构）的二进制与 npm 包由 [release workflow](.github/workflows/release.yml) 一并产出。
 
 ### curl（macOS / Linux）
 
@@ -16,16 +38,12 @@
 curl -fsSL https://raw.githubusercontent.com/DuRunzhe/AgentIndicator/main/scripts/install.sh | sh
 ```
 
-不带 `VERSION` 时脚本会依次从 GitHub API、releases 重定向与 npm registry 自动查找最新版本；只有三者都不可达时才需要手动指定。更新：重新运行安装命令即可（默认取最新）。macOS（Apple Silicon）下除命令行二进制外，脚本还会一并从 Release 下载公证的 `.app` 装进“应用程序”（该 `.app` 资产随 workflow 改动后的新版本发布；若某版本未发布此资产，脚本会打印提示并仅安装命令行二进制）。
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/DuRunzhe/AgentIndicator/main/scripts/install.sh | sh
-```
+不带 `VERSION` 时脚本会依次从 GitHub API、releases 重定向与 npm registry 自动查找最新版本；只有三者都不可达时才需要手动指定。更新：重新运行上面的安装命令即可（默认取最新版本）。macOS（Apple Silicon）下除命令行二进制外，脚本还会一并从 Release 下载公证的 `.app` 装进“应用程序”（该 `.app` 资产随 workflow 改动后的新版本发布；若某版本未发布此资产，脚本会打印提示并仅安装命令行二进制）。
 
 指定版本：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/DuRunzhe/AgentIndicator/main/scripts/install.sh | VERSION=0.2.24-alpha.2 sh
+curl -fsSL https://raw.githubusercontent.com/DuRunzhe/AgentIndicator/main/scripts/install.sh | VERSION=0.2.48-alpha.2 sh
 ```
 
 指定安装目录：
@@ -38,7 +56,7 @@ curl -fsSL https://raw.githubusercontent.com/DuRunzhe/AgentIndicator/main/script
 
 - **macOS（Apple Silicon）**：无需手动处理。安装脚本会自动下载公证的 `.app` 并装入 `/Applications`（不可写时回退 `~/Applications`），之后可从启动台（Launchpad）或 `open -a AgentStatusIndicator` 启动，不会被 Gatekeeper 拦截；命令行二进制则装入 `${PREFIX:-$HOME/.local}/bin`。
 - **macOS（x86_64）**：该架构目前未随 Release 发布公证 `.app`，此方式只安装命令行二进制；需要应用包请改用 npm / Bun 渠道。
-- **Linux**：无需手动处理。安装脚本已自动写入桌面入口 `$XDG_DATA_HOME`（默认 `~/.local/share`）下的 `applications/agent-status-indicator.desktop` 与 `icons/hicolor/…` 图标；桌面环境支持 AppIndicator/StatusNotifier 即可从应用列表启动。
+- **Linux**：无需手动处理。安装脚本按 `uname -m` 选择产物，x86_64 与 ARM64（aarch64）均有官方二进制；脚本还会自动写入桌面入口 `$XDG_DATA_HOME`（默认 `~/.local/share`）下的 `applications/agent-status-indicator.desktop` 与 `icons/hicolor/…` 图标；桌面环境支持 AppIndicator/StatusNotifier 即可从应用列表启动。
 
 ### npm（跨平台）
 
@@ -75,9 +93,10 @@ $lnk.TargetPath = $exe
 $lnk.Save()
 ```
 
-**Linux**：写入桌面入口（桌面环境需支持 AppIndicator/StatusNotifier）。
+**Linux**：写入桌面入口（桌面环境需支持 AppIndicator/StatusNotifier）。目录名按架构区分：x86_64 为 `linux-x64`，ARM64（aarch64）为 `linux-arm64`。
 
 ```bash
+# ARM64 机器请把 linux-x64 换成 linux-arm64
 BIN="$(npm root -g)/agent-status-indicator/bin/linux-x64/agent-status-indicator"
 mkdir -p ~/.local/share/applications
 cat > ~/.local/share/applications/agent-status-indicator.desktop <<EOF
@@ -126,6 +145,7 @@ $lnk.Save()
 **Linux**：
 
 ```bash
+# ARM64 机器请把 linux-x64 换成 linux-arm64
 BIN="$(bun pm root -g)/agent-status-indicator/bin/linux-x64/agent-status-indicator"
 mkdir -p ~/.local/share/applications
 cat > ~/.local/share/applications/agent-status-indicator.desktop <<EOF
@@ -139,17 +159,32 @@ Categories=Utility;
 EOF
 ```
 
-### Homebrew（macOS）
+### Homebrew（macOS / Linux）
+
+本项目同时支持 Homebrew on Linux（x86_64 与 ARM64）。macOS 与 Linux 各自按架构取对应的 Release 产物；Linux 下公式会自动安装 `libayatana-appindicator`（带 GTK3 依赖），因为托盘后端在运行时加载该库。Linux 产物基于 Ubuntu 24.04 构建，需要 glibc 2.39+（Ubuntu 24.04+、Debian 13+ 等）。
+
+本项目的 Homebrew tap 就是源码仓库本身，`Formula/agent-status-indicator.rb` 随版本一起提交在这里。Homebrew 7 起第三方 tap 必须先信任一次才能加载其中的公式（记录在 `~/.homebrew/trust.json`，可用 `brew untrust DuRunzhe/agentindicator` 撤销），所以第一次安装要先把本仓库注册为 tap 并信任：
 
 ```bash
-brew install DuRunzhe/tap/agent-status-indicator
+brew tap DuRunzhe/agentindicator https://github.com/DuRunzhe/AgentIndicator
+brew trust DuRunzhe/agentindicator
+brew install DuRunzhe/agentindicator/agent-status-indicator
 ```
 
-更新到最新版：
+更新到最新版（`brew update` 会拉取本仓库里的公式）：
 
 ```bash
-brew upgrade DuRunzhe/tap/agent-status-indicator
+brew update && brew upgrade DuRunzhe/agentindicator/agent-status-indicator
 ```
+
+早先的独立 tap `DuRunzhe/tap` 已在 GitHub 归档（archived），固定在其最后一个版本、不再更新；它仍可 clone，所以老的 `brew tap` 不会立刻报错。从它迁移：
+
+```bash
+brew uninstall DuRunzhe/tap/agent-status-indicator
+brew untap DuRunzhe/tap
+```
+
+然后按上面三行安装。
 
 #### 添加到系统应用（可选）
 
@@ -162,6 +197,8 @@ Homebrew tap 只安装**命令行二进制**（真实位置 `$(brew --prefix)/op
   ```
 
 - 确实需要在 Launchpad / Spotlight 中出现的 `.app`：请改用 npm 或 Bun 方式安装（内含公证的 `.app`），Homebrew 方式卸载即可，不必两种都装。
+
+**Linux**：brew 安装不写桌面入口。请在桌面会话内直接运行 `agent-status-indicator`，或用应用“设置”里的「开机自启」（XDG autostart）。鼠标托盘图标需要桌面环境提供 AppIndicator/StatusNotifier 支持（GNOME 需安装 AppIndicator 扩展）；`brew services` 不推荐用于 Linux，systemd user unit 不会继承桌面会话的显示变量。
 
 ### PowerShell（Windows）
 
@@ -209,19 +246,28 @@ winget upgrade --id DuRunzhe.AgentStatusIndicator
 
 ```bash
 agent-status-indicator
+agent-status-indicator --version
+agent-status-indicator --help
 agent-status-indicator --diagnose
+agent-status-indicator --diagnose-deepseek-desktop
+agent-status-indicator --diagnose-usage
 agent-status-indicator --debug-ui
 agent-status-indicator --check-update
 ```
 
+- `--version` / `-V`：打印版本（如 `agent-status-indicator 0.2.48-alpha.2`），不启动托盘。
+- `--help` / `-h`：打印全部可用参数，不启动托盘；不认识的参数会被直接拒绝并以退出码 2 结束，不会静默走到启动托盘（那条路径在没有 app bundle 时会在 AppKit 内崩溃）。
 - `--diagnose`：打印当前探测到的 Agent、会话与状态，不启动托盘。
+- `--diagnose-deepseek-desktop`：只诊断 DeepSeek Harness 桌面端：识别到的宿主进程、所用 `DSH_HOME`、读到的会话，以及一次会话缓存扫描（冷读/稳态）的耗时，不启动托盘。
+- `--diagnose-usage`：打印当前维度的 Token 用量（加 `--usage-period week|month` 换维度，加 `--render` 输出与菜单完全一致的表格），不启动托盘。
 - `--debug-ui`：调试模式，把托盘 UI 状态写入 `~/.agent-status-indicator-ui.json`。
 - `--check-update`：向 GitHub 查询最新版本并打印结果，不启动托盘。
-- 单击托盘图标展开菜单：实例按“等待确认 → 等待回复 → 进行中 → 就绪”显示模型、上下文与时长；点击存活实例可跳回对应终端或浏览器会话。
-- 系统通知默认关闭，可在“设置”中开启，并调整等待确认、等待回复及自动确认模式下的通知。
-- “设置”提供六项显示选项、语言、开机自启及 DeepSeek 浏览器标签页复用。ChatGPT 托管的 Codex 会话支持 15 分钟、1 小时、12 小时、24 小时（默认）或全部的会话显示范围。
+- 单击托盘图标展开菜单：每行以统一格式 `Kind (项目) · 标题` 显示会话（Claude、Codex、ChatGPT、OpenCode、DeepSeek Harness、Pi、Gemini、Grok、Cursor 均如此，标题缺失时只保留 `Kind (项目)`），并按“等待确认 → 等待回复 → 进行中 → 就绪”排序，附带模型、上下文、时长与 CPU/内存占用（`· CPU 12.5% · 内存 300M`，每个数值都带标签，不会被读成下方的 Token 计数）；点击存活实例可跳回对应终端、浏览器会话或把 DeepSeek Harness 桌面端窗口带到前台。每行行首是状态灯：等待确认为琥珀色圆环加中心点，等待回复为更醒目的橙色圆环加中心点，进行中为蓝色圆环加中心点，就绪为绿色实心圆加对勾，已停止为灰色实心圆，异常为红色实心圆加感叹号；行文本与该灯同色，浅色菜单下加深、深色菜单下提亮，两种外观都保持在 4.5:1 以上。等待回复的文字比常规加深色再亮一档，确保它比就绪的绿色更先被看到。菜单栏图标复用同一套灯，忙碌时只有中心点按两秒一拍呼吸，尺寸与颜色不变；会话列表为空时显示的是一枚空心灰环。
+- 系统通知默认关闭，可在“设置”中开启，并调整等待确认、等待回复、任务完成及自动确认模式下的通知；“任务完成”是「进行中」切换到「就绪」那一刻的一次性通知，不参与 0/60/180 秒的等待提醒。
+- 会话列表下方是**资源与用量表**：每行一个指标（`CPU`、`内存`、`输入`、`命中`、`输出`、`费用`），列从左到右依次是行名、**总计**、以及 Claude / Codex / OpenCode / DeepSeek / Pi / Gemini / Grok / Cursor 各一列。总计紧跟行名，先读到汇总；表头与 `--` 占位用更淡的灰色，总计列加粗并使用等宽数字，数字逐位对齐。资源行（CPU、内存）是该 Agent **整棵进程树**的实时值（macOS 从已有的 `ps` 采样读取 `pcpu`/`rss`，Windows/Linux 复用已刷新的 `sysinfo` 快照），用量行（输入、命中、输出、费用）来自所选周期的会话记录，表头上方一行 `当日 / 当周 / 当月 ▾` 切换周期。`命中` 是输入中缓存命中的比例，一个百分比而不是把两个数塞进一格。宿主的多个会话（ChatGPT、Cursor 编辑器与 DeepSeek Harness 桌面端）按进程去重，不会重复累加，Codex 与 ChatGPT 合并为「Codex」一列；这类宿主行以及各 DeepSeek 会话行的 CPU 与内存只出现在汇总里。未运行的 Agent 仍占一列并显示 `--`，因此列数不会随会话变化而跳动。CPU、内存与 Token 用量各自有独立的显示开关，关掉某一行后其余行共用同一套列宽。首次启动（或配置里还没有这两个键）时 CPU 与内存默认关闭，表格只显示 Token 用量行；一个开关管同一个数字的两处出现——关掉「CPU 占用」后表格里的 CPU 行和会话行尾部的 CPU 数值一起消失，关掉「内存占用」同理。同一个数字在两处出现，但两处的文字不会混：会话行尾部是 `· CPU 12.5% · 内存 300M`，带标签，不会被读成下方的 Token 计数。
+- “设置”提供九项显示选项（时长、模型、上下文占比/已用/总量、CPU、内存、Token 用量、已停止 Agent）、语言、开机自启、DeepSeek 浏览器标签页复用，以及 DeepSeek Harness 分组（会话显示范围子菜单、**会话级跳转**开关；未授权且开关打开时再加一行可点击的授权入口，授权后自动消失）。CPU 与内存按会话的**整棵进程树**汇总（macOS 从已有的 `ps` 采样读取 `pcpu`/`rss`，Windows/Linux 复用已刷新的 `sysinfo` 快照），无额外进程拉起；ChatGPT、Cursor 编辑器与 DeepSeek Harness 桌面端这类**一个进程承载多个会话**的宿主行，其数值为宿主级、无法拆分到单个会话；DeepSeek 的各个会话条目以及这类宿主行都不再显示 CPU 与内存，数值只在汇总中出现。会话显示范围按来源**分成两组独立配置**：「ChatGPT / Cursor 会话显示范围」与「DeepSeek Harness → 会话显示范围」，各自支持 15 分钟、1 小时、12 小时、24 小时（默认）或全部；进行中、等待确认/回复或异常的会话始终保留。二者分别持久化、分别作用，改变其中一组不影响另一组。
 - 点击“设置”中的 Claude 上下文采集菜单项可安装或卸载采集器。安装会配置 Claude 的 `statusLine`，保留并转发原有命令；卸载会还原原配置。
-- “关于”面板每次打开都会检查 GitHub 最新版本；有新版本时按钮变为“更新到 x.y.z”，点击后显示进度并在下载完成后自动安装、重启。
+- “关于”面板带系统标题栏，自上而下依次是图标、名称、版本、一句话产品介绍、更新按钮、“更新到 Alpha 版”链接、「项目主页 / 问题反馈 / 版本发布」三个链接、版权，最底部是居中的“关闭”按钮。面板每次打开都会检查 GitHub 最新版本，有新版本时按钮变为“更新到 x.y.z”，点击后显示进度并在下载完成后自动安装、重启。Alpha 链接把检查切到 alpha 通道（含预发布版本），没有快捷键，不会抢正式版更新按钮的位置。四行链接同样使用系统链接色、不带下划线，间距与按钮统一落在 4px 网格上。
 - 已按上文加入系统应用后，也可以直接从图形启动器启动。
 
 ## 卸载
@@ -231,7 +277,7 @@ agent-status-indicator --check-update
 Homebrew：
 
 ```bash
-brew uninstall DuRunzhe/tap/agent-status-indicator
+brew uninstall DuRunzhe/agentindicator/agent-status-indicator
 ```
 
 若之前运行过 `brew services start`，先停止服务：
@@ -283,12 +329,49 @@ rm -f ~/Library/LaunchAgents/com.agentstatusindicator.app.plist
 ```text
 系统进程表 ───────┐
 Claude session ───┤
-Codex rollout ────┼─> 2 秒增量采集器 ─> 状态优先级引擎 ─> 原生托盘菜单
-OpenCode SQLite ──┤                              ├─> 原生系统通知
-DeepSeek 进程 ────┘                              └─> 终端/浏览器聚焦
+Codex rollout ────┤
+Gemini session ───┤
+Grok session ─────┼─> 2 秒增量采集器 ─> 状态优先级引擎 ─> 原生托盘菜单
+Cursor state DB ──┤                              ├─> 原生系统通知
+OpenCode SQLite ──┤                              └─> 终端/浏览器/桌面端聚焦
+DeepSeek 进程 ────┤
+DeepSeek 桌面缓存 ┘
 ```
 
 状态优先级：等待确认 → 等待回复 → 进行中 → 就绪 → 已停止。工具调用必须按 ID 配对，只有未完成的 `request_user_input` / `AskUserQuestion` 判为等待回复，显式提权或完整终端确认提示判为等待确认。
+
+DeepSeek Harness 终端会话与桌面端走两条路径：终端 `dsh` 进程按项目读取 `~/.dsh/sessions` 日志；桌面应用（Electron，`DeepSeek Harness.app`）由一个进程承载全部会话，托盘改为读取该进程 `DSH_HOME` 下 `storages/session_projcache/sessions` 的每会话投影缓存——未完成的 `openStep`/`pendingCalls` 判为进行中，投影里的 `userQuestions.active`、日志里未回答的 `ask_user_question`，或一轮最后一条助手消息以问号结尾，判为等待回复；其余为就绪。每条会话一行，`open_url` 为空时点击回到桌面端窗口。
+
+Gemini CLI、Grok CLI 与 Cursor CLI 共用同一套**按项目绑定会话**的规则：同一项目里多个进程各自绑定自己的会话文件，避免互相镜像；工具调用按 ID 配对，未完成判为进行中。Gemini 的会话记录会写出 `awaiting_approval`，因此等待确认可直接读取；Grok 的 `updates.jsonl` 用 `pending_interaction` 表示等待、`turn_completed` 表示一轮结束（失败时带 `error_kind`）；Cursor CLI（`cursor-agent`，安装器也会链接 `agent`）的 `store.db` 没有错误与审批字段，因此这两态不从 CLI 会话记录判定，只由工具配对与进程活跃度给出状态。Gemini 与 Grok 的“进行中”还带**无写入回退**：Gemini 5 分钟、Grok 1 分钟没有任何新记录时，状态交回进程活跃度判断，避免被中断的轮次因最后一条工具状态没写回而永久停在“进行中”。
+
+Cursor 编辑器侧走另一条路径：读取 `globalStorage/state.vscdb` 里的 `composerData:<id>` 与 `bubbleId:<id>:*`。`composerData` 的 `status`、`generatingBubbleIds`、`modelConfig`、`contextTokensUsed`/`contextTokenLimit` 和 `bubbleId` 的文本、工具状态、`tokenCount` 一起给出状态、标题、模型、上下文与用量；`workspaceStorage/*/workspace.json` 把 Composer 归到项目，工作区头部的 `hasBlockingPendingActions` 判为等待确认。编辑器用一个 Electron 进程承载全部 Composer，因此每条会话行共享宿主的 CPU/内存；已结束的 Composer 与 ChatGPT 托管会话共用「ChatGPT / Cursor 会话显示范围」。
+
+**判定规则何以保持通用**（避免硬编码式探测）：
+
+- 投影缓存拿不到的信号（等待、失败）从会话事件日志推导：事件类型先归类为**语义角色**（turn 开/关、进展、失败、审批、提问、无关、未知）一张表，再交给一个**按事件序号排序的时间线状态机**，而不是把事件名直接写进判定分支。
+- 失败被建模为**日志中的一个位置**而非锁存标志：`llm/retry` 的 `retry >= maxRetries` 记为失败，之后只有出现"对话确实往前走了"的事件才视为已恢复。`step/end`/`turn/end` 有意不算进展——失败的轮次会自己关闭，离线会话正是停在这里。两者都是**从字段语义推导**（`retry`/`maxRetries` 来自插件自身的重试预算），不是魔法数字。
+- 会话日志里没有 error 事件：`agent/error` 是总线事件、不落盘（见官方 API 目录），因此失败必须由 `llm/retry` 推导。
+- **未知事件被计数而非静默忽略**：事件类型表对照 `dsh-session` 的官方清单（59 类）逐项覆盖，`--diagnose-deepseek-desktop` 会输出每个会话的 `unknownEvents`；上游新增事件类型时会显示为非零数字，而不是变成一次静默误判。
+- **格式变动可见**：解析容错（不因一份坏文档让托盘失效），但每一次偏离预期形状都被计数成"格式健康度"：投影版本不符、结构改名、JSON 不可读、重试预算字段缺失、profile 目录不存在。健康度不达标时菜单里会出现一行灰色告警（如「DeepSeek Harness 设定档格式已变更 (N)」），而不是安静地少几个会话——这正是"空列表"和"应用空闲"无法区分的问题。`scripts/verify-format-mutations.sh` 用 6 种上游格式变异验证这套机制。
+- 终端与桌面两条读取器**共用同一份**事件分类与时间线实现，不各自维护一套规则。
+
+### Token 用量表
+
+托盘在会话列表下方展示一张资源与用量表：表头上方一行 `当日 / 当周 / 当月 ▾` 切换周期，行是 `CPU`、`内存`、`输入`、`命中`、`输出`、`费用`，列是行名、**总计**和 Claude / Codex / OpenCode / DeepSeek / Pi / Gemini / Grok / Cursor。用量数字都由每 10 秒一轮的重算从各 Agent 自己的会话记录推导，**不额外写入任何账本**；进程内只缓存"已解析文件的按本地日分桶结果"，以 mtime + 文件长度失效，稳态一轮约 2 ms。
+
+| Agent | 数据来源 | 周期归属 |
+|---|---|---|
+| Codex | rollout 的 `token_count`（线程累计值取差） | 事件时间戳 |
+| Claude Code | transcript 每条 assistant 的 `usage`（按 `message.id` 去重） | 记录时间戳 |
+| Pi | session JSONL 每条 assistant 的 `usage` / `cost`（按 `responseId` 去重） | 记录时间戳 |
+| OpenCode | `opencode.db` 的 `message` 表一条聚合 SQL（含真实 `cost`） | `time_created` |
+| DeepSeek Harness | 投影缓存 `rows.tokenUsage.totals` | 会话最后活跃时间（源只有会话累计值） |
+| Gemini CLI | session JSON 的每条 `gemini` 消息：`input` + `tool` 计输入，`cached` 为其中的缓存读，`output` + `thoughts` 计输出 | 记录时间戳 |
+| Grok CLI | `updates.jsonl` 的 `turn_completed.usage`（按 `prompt_id` 去重，`costUsdTicks` 换算金额） | 事件时间戳 |
+| Cursor 编辑器 | `state.vscdb` 的 `bubbleId:*` 每条消息 `tokenCount`（input/output；无缓存与费用字段） | 消息 `createdAt` |
+| Cursor CLI | `store.db` 不记录 token 用量，因此 CLI 不向该列贡献；CPU/内存仍正常汇总 | — |
+
+口径统一为：`输入` 含缓存读/写，`命中` 是其中的缓存读所占的百分比（输入为 0 时留空）；`输出` 含推理 token，输出 token 不存在缓存命中，缓存只作用于输入侧。没有数据的单元格一律显示 `--`。金额只有 OpenCode、Pi 与 Grok 会给出真实数字，Claude / Codex / DeepSeek / Gemini / Cursor 的记录里没有计费字段，显示 `--`（Cursor 编辑器只记录 input/output）。`--diagnose-usage [--usage-period week|month] [--render]` 可打印与本表完全一致的内容，便于与各 Agent 自带的 `/stats` 对数。
 
 ### 依赖
 
@@ -302,7 +385,7 @@ DeepSeek 进程 ────┘                              └─> 终端/浏�
 | `windows` | Windows WinRT Toast 通知与前台激活回调 | 0 |
 | `notify-rust`（zbus 后端） | Linux Freedesktop D-Bus 通知与“打开会话”动作 | 0 |
 
-Linux 运行时需桌面环境提供 AppIndicator/StatusNotifier 支持；Windows 使用系统通知区域；macOS 使用 NSStatusItem。
+Linux 运行时需桌面环境提供 AppIndicator/StatusNotifier 支持（GNOME 需安装 AppIndicator 扩展）；官方 Linux 产物基于 Ubuntu 24.04 构建，x86_64 与 ARM64 共用同一 glibc 基线（2.39+，适用于 Ubuntu 24.04+、Debian 13+ 等当前主流发行版）。Windows 使用系统通知区域；macOS 使用 NSStatusItem。
 
 ## 性能验收指标
 
@@ -316,25 +399,36 @@ Linux 运行时需桌面环境提供 AppIndicator/StatusNotifier 支持；Window
 | 托盘菜单打开 P95 | ≤ 50 ms | UI 不等待采集与磁盘读取 |
 | 稳态磁盘写入 | 0 B/s | 状态保存在内存，仅配置落盘 |
 | 长日志每轮读取 | 仅新增字节 | offset + inode/mtime 增量缓存 |
+| 桌面端会话扫描 | ≤ 3 ms | 未变化时只 stat；实测 0.03–0.10 ms，无文件变化时 0 次解析 |
+| 桌面端单会话变化 | ≤ 15 ms | 投影缓存整篇重写，单篇 2–25 KB，实测约 11 ms 解析 |
 | 安装体积 | ≤ 15 MB（压缩后） | 单个 strip + LTO 二进制 |
 
-CI 应在 macOS arm64/x64、Windows x64、Linux x64 上记录 RSS、CPU、扫描耗时和菜单更新时间；超过预算即阻止发布。
+CI 应在 macOS arm64/x64、Windows x64、Linux x64/ARM64 上记录 RSS、CPU、扫描耗时和菜单更新时间；超过预算即阻止发布。
 
 ## 当前实现进度
 
 - [x] 单进程原生系统托盘
-- [x] Claude/Codex/OpenCode/DeepSeek 多实例进程发现
+- [x] Claude/Codex/OpenCode/Gemini/Grok/Cursor/DeepSeek 多实例进程发现
 - [x] 进程树任务活跃判定、2 秒异步刷新、六态数据模型（含异常）
+- [x] Gemini CLI：按 `projects.json` 定位 `~/.gemini/tmp/<项目>/chats`，兼容整篇 JSON 与追加式 JSONL，读取工具审批、模型、上下文与用量
+- [x] Grok CLI：按 `$GROK_HOME/sessions/<编码项目>/<会话>` 绑定会话，从 `updates.jsonl` 的 `turn_completed`/`pending_interaction` 判定状态，读取标题、模型、上下文与用量
+- [x] Cursor CLI（`cursor-agent`）：读取 `~/.cursor/chats/<工作区>/<会话>/store.db`，按工具调用配对结果判定状态，读取标题与模型（该格式不记录 token 用量）
+- [x] Cursor 编辑器：读取全局 Composer 数据库 `state.vscdb` 的 `composerData`/`bubbleId`，按 `status`/`generatingBubbleIds`/工具状态判定状态，读取标题、项目、模型、上下文与 bubble 用量，并复用「ChatGPT / Cursor 会话显示范围」
 - [x] DeepSeek projection/session 状态、等待信号、模型与上下文解析
+- [x] DeepSeek Harness 桌面端：宿主进程识别、按会话投影缓存读取多会话状态、会话事件日志补齐等待确认与异常、自动确认模式识别、按会话显示范围过滤、溢出计数行
+- [x] DeepSeek Harness 桌面端会话级跳转，按能力逐级降级：原生 `dsh://session/<id>`（按版本号预判，行上的地址已是该形状）→ macOS 辅助功能按下侧栏会话行并用窗口标题校验 → 仅 `dsh://open` 聚焦窗口；设置内含开关与辅助功能授权入口
+- [ ] DeepSeek Harness 原生会话路由（依赖上游：shell 只处理 `dsh://open`；放行后把 `NATIVE_ROUTE_MIN_VERSION` 设为该版本即可）
 - [x] Codex Terminal 确认界面与后台任务正向状态纠正
 - [x] 原生动态菜单、汇总图标、npm/Homebrew 发布骨架
+- [x] 六态状态灯：菜单栏图标、会话行与空列表共用一套绘制与调色板，行文本与灯同色
 - [x] 逐字节增量解析 Claude/Codex transcript，工具 ID 配对、模型与上下文
 - [x] OpenCode SQLite 状态、模型和上下文读取
 - [x] 等待态原生通知与 0/60/180 秒提醒；点击通知聚焦对应终端或 DeepSeek 浏览器会话
+- [x] 任务完成通知：会话从「进行中」变为「就绪」时一次性提醒，可在“设置 → 通知”中单独开关
 - [x] macOS 按 TTY 精确定位 Terminal/iTerm 标签页
-- [x] 原生设置菜单、六项显示配置和 macOS 登录启动设置
+- [x] 原生设置菜单、九项显示配置（含 CPU、内存各自独立开关、按 Agent 的资源与用量表）和 macOS 登录启动设置
 - [x] macOS LaunchAgent、Windows Startup、Linux XDG autostart 登录启动
-- [ ] Windows/Linux 对既有终端窗口的精确聚焦（当前安全降级为启动/激活终端）
+- [ ] Windows/Linux 对既有终端窗口的精确聚焦（实现已合入：Windows 直接走 Win32 还原并置前所属终端窗口，Linux 沿进程树定位终端模拟器窗口；待真机验收后勾选）
 
 当前版本是可运行的第一阶段骨架，尚不能视为完整功能等价版本；上面未完成项是发布 `v1.0.0` 前的硬性范围。
 

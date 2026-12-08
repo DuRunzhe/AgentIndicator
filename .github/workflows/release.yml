@@ -14,15 +14,25 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-14
+          - os: macos-15
             target: aarch64-apple-darwin
             asset: agent-status-indicator-aarch64-apple-darwin.tar.gz
           - os: macos-15-intel
             target: x86_64-apple-darwin
             asset: agent-status-indicator-x86_64-apple-darwin.tar.gz
-          - os: ubuntu-latest
+          # Pin the desktop baseline instead of `ubuntu-latest`: the published
+          # x86_64 and ARM64 binaries must share one glibc version, so a silent
+          # migration of the floating label must not raise it for one arch only.
+          - os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
             asset: agent-status-indicator-x86_64-unknown-linux-gnu.tar.gz
+          # GitHub-hosted arm64 runner: natively builds the ARM64 Linux asset
+          # that Raspberry Pi, AWS Graviton and Apple-Silicon VM users need. A
+          # cross build under qemu would take far longer and cannot run the
+          # resulting tests here.
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            asset: agent-status-indicator-aarch64-unknown-linux-gnu.tar.gz
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             asset: agent-status-indicator-x86_64-pc-windows-msvc.zip
@@ -67,17 +77,20 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: dist/*
+          # The body is written afterwards by the release-notes job from
+          # CHANGELOG.md: GitHub's generated notes only list merged pull
+          # requests, and this repository commits straight to main.
           prerelease: ${{ contains(github.ref_name, '-alpha') || contains(github.ref_name, '-beta') || contains(github.ref_name, '-rc') }}
 
   # Assemble one cross-platform npm tarball from every build and publish it.
-  # Only runs when an NPM_TOKEN secret is configured (automation token with
-  # bypass-2FA; see npmjs.com -> Access Tokens).
+  # Needs an NPM_TOKEN secret (automation token with bypass-2FA; see
+  # npmjs.com -> Access Tokens). A missing token fails the job: skipping the
+  # publish step silently would leave the tag published on GitHub but absent
+  # from npm, and report the release as green.
   publish-npm:
     name: publish npm package
     needs: [build, macos-notarize]
     runs-on: ubuntu-latest
-    env:
-      HAS_NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -93,11 +106,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for archive in artifacts/*; do
+          for archive in artifacts/*.tar.gz artifacts/*.zip; do
+            [[ -f "$archive" ]] || continue
             case "$archive" in
               *aarch64-apple-darwin*)         dir="bin/darwin-arm64" ;;
               *x86_64-apple-darwin*)          dir="bin/darwin-x64" ;;
               *x86_64-unknown-linux-gnu*)     dir="bin/linux-x64" ;;
+              *aarch64-unknown-linux-gnu*)    dir="bin/linux-arm64" ;;
               *x86_64-pc-windows-msvc*)       dir="bin/win32-x64" ;;
               *) continue ;;
             esac
@@ -111,14 +126,52 @@ jobs:
           chmod +x bin/*/agent-status-indicator 2>/dev/null || true
           ls -R bin
       - name: Publish to npm
-        if: env.HAS_NPM_TOKEN != ''
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
+          set -euo pipefail
+          if [[ -z "${NODE_AUTH_TOKEN:-}" ]]; then
+            echo "::error::NPM_TOKEN is not configured, so $GITHUB_REF_NAME cannot be published to npm."
+            exit 1
+          fi
           printf '//registry.npmjs.org/:_authToken=%s\n' "$NODE_AUTH_TOKEN" > ~/.npmrc
           mkdir -p dist
           npm pack --pack-destination dist
-          npm publish ./dist/agent-status-indicator-*.tgz
+          VERSION="${GITHUB_REF_NAME#v}"
+          # Only a stable release may move the `latest` dist-tag. Prereleases
+          # publish under their own identifier (alpha/beta/rc) so a global
+          # "npm install -g" keeps resolving to the newest stable build.
+          if [[ "$VERSION" == *-* ]]; then
+            TAG="${VERSION#*-}"
+            TAG="${TAG%%.*}"
+          else
+            TAG="latest"
+          fi
+          echo "publishing $VERSION under dist-tag $TAG"
+          npm publish ./dist/agent-status-indicator-*.tgz --tag "$TAG"
+
+  # Write the release body: the version's CHANGELOG section (git-cliff output,
+  # Chinese first and English folded) plus the npm dist-tag note. GitHub's own
+  # "generate release notes" only knows about merged pull requests, so on a
+  # repository that commits straight to main it produces an empty body.
+  # Runs after `build` so the release and its assets already exist.
+  release-notes:
+    name: publish release notes
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The compare link needs the previous tag, which a shallow clone omits.
+          fetch-depth: 0
+      - name: Attach the changelog section to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          bash scripts/release-notes.sh "${TAG#v}" > /tmp/notes.md
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file /tmp/notes.md
 
   # Developer ID signing + notarization. Secrets never reach other jobs or any
   # pull-request trigger; they exist only in this tag-only job's environment
@@ -133,7 +186,7 @@ jobs:
     name: notarize macOS arm64
     needs: build
     if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: macos-14
+    runs-on: macos-15
     env:
       CERT_P12: ${{ secrets.ASI_CERT_P12 }}
       CERT_PASSWORD: ${{ secrets.ASI_CERT_PASSWORD }}
@@ -165,7 +218,10 @@ jobs:
       - name: Stamp the bundle version from the tag
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
-          sed -i '' "s|<string>0\.2\.[0-9]*</string>|<string>${VERSION}</string>|g" \
+          # Replace the whole version string (including any -alpha/-beta/-rc
+          # suffix); matching only `0.2.N` would append the suffix twice for
+          # prerelease tags.
+          sed -i '' -E "s#(<string>)[0-9]+\.[0-9]+\.[0-9]+[^<]*(</string>)#\1${VERSION}\2#g" \
             scripts/package-macos-app.sh
       - name: Sign, notarize and staple the app
         env:
