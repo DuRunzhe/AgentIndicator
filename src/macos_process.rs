@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::PathBuf,
     process::Command,
     time::{Duration, Instant},
@@ -38,8 +38,11 @@ struct CachedMetadata {
 
 impl MacProcessSource {
     pub fn processes(&self) -> Vec<ProcessRecord> {
+        // Column order matches `parse_process_line`. `tty` is deliberately not
+        // requested: nothing consumes it, and ps would otherwise spend time on
+        // terminal lookups for every process on the system.
         let Ok(output) = Command::new("/bin/ps")
-            .args(["-axo", "pid=,ppid=,etime=,tty=,command="])
+            .args(["-axo", "pid=,ppid=,etime=,command="])
             .output()
         else {
             return vec![];
@@ -88,14 +91,13 @@ impl MacProcessSource {
             })
             .collect();
         if !missing.is_empty() {
-            let fresh = read_lsof_metadata(&missing);
+            let mut fresh = read_lsof_metadata(&missing);
             for pid in missing {
                 // A process can race lsof during resume/exit. Keep the last
                 // complete metadata instead of replacing cwd/session binding
                 // with an empty record and briefly regressing the tray state.
                 let value = fresh
-                    .get(&pid)
-                    .cloned()
+                    .remove(&pid)
                     .or_else(|| self.metadata.get(&pid).map(|cached| cached.value.clone()))
                     .unwrap_or_default();
                 let retry_soon = value.cwd.is_none();
@@ -109,7 +111,10 @@ impl MacProcessSource {
                 );
             }
         }
-        self.metadata.retain(|pid, _| pids.contains(pid));
+        // A set keeps this linear; `pids` grows with every tracked process tree
+        // and `Vec::contains` made the retain quadratic in the scan cadence.
+        let tracked: HashSet<u32> = pids.iter().copied().collect();
+        self.metadata.retain(|pid, _| tracked.contains(pid));
         pids.iter()
             .filter_map(|pid| {
                 self.metadata
@@ -120,12 +125,39 @@ impl MacProcessSource {
     }
 }
 
+/// The terminal a process is attached to, as `/dev/ttys001`-style path.
+///
+/// Only the stdio descriptors are inspected, so a process that merely inherited
+/// a tty name (or a shell wrapper whose children own the terminal) cannot be
+/// mistaken for one actually running in that session.
+pub fn tty_for_pid(pid: u32) -> Option<String> {
+    let output = Command::new("/usr/sbin/lsof")
+        // `-a` is required: without it `-p` and `-d` are OR-ed and lsof dumps
+        // the stdio descriptors of every process on the system, which is both
+        // slow and returns an unrelated process's tty first.
+        // `-nP` skips reverse DNS/port lookups, which would otherwise block the
+        // scan for the resolver timeout whenever a stdio fd is a socket.
+        .args(["-nP", "-a", "-p", &pid.to_string(), "-d", "0,1,2", "-Fn"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    parse_tty_name(&String::from_utf8_lossy(&output.stdout))
+}
+
+fn parse_tty_name(output: &str) -> Option<String> {
+    output.lines().find_map(|line| {
+        line.strip_prefix("n/dev/tty")
+            .map(|suffix| format!("/dev/tty{suffix}"))
+    })
+}
+
 fn parse_process_line(line: &str, executables: &HashMap<u32, String>) -> Option<ProcessRecord> {
     let mut fields = line.split_whitespace();
     let pid = fields.next()?.parse().ok()?;
     let ppid = fields.next()?.parse().ok()?;
     let uptime = parse_etime(fields.next()?)?;
-    let _tty = fields.next()?;
     let command = fields.collect::<Vec<_>>().join(" ");
     if command.is_empty() {
         return None;
@@ -174,7 +206,10 @@ fn read_lsof_metadata(pids: &[u32]) -> HashMap<u32, ProcessMetadata> {
         .collect::<Vec<_>>()
         .join(",");
     let Ok(output) = Command::new("/usr/sbin/lsof")
-        .args(["-Fn", "-p", &list])
+        // `-n` is essential: without it lsof reverse-resolves the peer address
+        // of every network socket, which blocks the whole scan for the
+        // resolver timeout (~30s) whenever DNS is slow or unreachable.
+        .args(["-nP", "-Fn", "-p", &list])
         .output()
     else {
         return HashMap::new();
@@ -210,13 +245,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn extracts_the_first_tty_from_lsof_output() {
+        assert_eq!(
+            parse_tty_name("p42\nfcwd\nn/project\nf0\nn/dev/ttys004\n"),
+            Some("/dev/ttys004".to_owned())
+        );
+        assert_eq!(parse_tty_name("p42\nfcwd\nn/project\n"), None);
+    }
+
+    #[test]
     fn parses_ps_snapshot_line() {
         let executables = HashMap::from([(42, "/opt/bin/codex".to_owned())]);
-        let record = parse_process_line(
-            "42 1 01:02 ttys001 /opt/bin/codex resume thread-id",
-            &executables,
-        )
-        .unwrap();
+        let record =
+            parse_process_line("42 1 01:02 /opt/bin/codex resume thread-id", &executables).unwrap();
         assert_eq!(record.pid, 42);
         assert_eq!(record.ppid, 1);
         assert_eq!(record.uptime, Duration::from_secs(62));
@@ -226,8 +267,7 @@ mod tests {
 
     #[test]
     fn falls_back_to_the_command_token_when_comm_is_missing() {
-        let record =
-            parse_process_line("42 1 01:02 ttys001 /opt/bin/codex", &HashMap::new()).unwrap();
+        let record = parse_process_line("42 1 01:02 /opt/bin/codex", &HashMap::new()).unwrap();
         assert_eq!(record.executable, "/opt/bin/codex");
     }
 

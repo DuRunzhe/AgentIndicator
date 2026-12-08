@@ -141,21 +141,25 @@ impl Detector {
     #[cfg(target_os = "macos")]
     fn scan_macos(&mut self) -> Vec<AgentInstance> {
         let processes = self.macos_processes.processes();
+        // One index per snapshot: every candidate used to rebuild the
+        // pid/children maps inside its own tree walk, which made a scan
+        // quadratic in the process count.
+        let index = ProcessIndex::new(&processes);
         let roots: Vec<_> = processes
             .iter()
             .filter_map(|process| {
                 let kind = process_kind(process)?;
-                let host = host_application_for(process, &processes);
+                let host = index.host_application_for(process);
                 if host.is_none() && is_host_integration(process) {
                     return None;
                 }
                 Some((process, kind, host))
             })
-            .filter(|(process, kind, _)| !has_process_agent_parent(process, kind, &processes))
+            .filter(|(process, kind, _)| !index.has_agent_parent(process, kind))
             .collect();
         let tracked_pids: Vec<_> = roots
             .iter()
-            .flat_map(|(root, _, _)| process_tree_pids(root.pid, &processes))
+            .flat_map(|(root, _, _)| index.tree_pids(root.pid))
             .collect::<HashSet<_>>()
             .into_iter()
             .collect();
@@ -165,7 +169,7 @@ impl Detector {
         let mut instances: Vec<_> = roots
             .into_iter()
             .flat_map(|(process, kind, host)| {
-                let group_pids = process_tree_pids(process.pid, &processes);
+                let group_pids = index.tree_pids(process.pid);
                 let group_metadata = group_pids
                     .iter()
                     .filter_map(|pid| metadata.get(pid))
@@ -202,8 +206,7 @@ impl Detector {
                 // A GUI host keeps its helper processes alive permanently, so
                 // descendant activity says nothing about the embedded agent;
                 // the rollout it writes is the source of truth instead.
-                let active =
-                    host.is_none() && has_active_process_descendant(process.pid, kind, &processes);
+                let active = host.is_none() && index.has_active_descendant(process.pid, kind);
                 let mut instance = AgentInstance {
                     key: process.pid.to_string(),
                     kind: display.into(),
@@ -327,31 +330,110 @@ fn host_application(executable: &str) -> Option<&'static HostApplication> {
         .find(|host| executable.contains(host.bundle))
 }
 
-/// The host application owning `process`, walking its ancestry. Ancestry rather
-/// than only the executable path, because a host can drive a user-installed
-/// agent binary (ChatGPT can point its Codex tools at a `codex` outside the
-/// bundle).
+/// A `pid -> record` and `ppid -> children` index over one snapshot. Ancestry
+/// walks and subtree membership are asked per candidate, twice per scan, so
+/// rebuilding the maps inside each walk made a scan quadratic in the process
+/// count (a few hundred processes, every two seconds).
 #[cfg(target_os = "macos")]
+struct ProcessIndex<'a> {
+    by_pid: HashMap<u32, &'a ProcessRecord>,
+    children: HashMap<u32, Vec<u32>>,
+    /// Snapshot order, so subtree results keep the order a full scan produced.
+    order: Vec<u32>,
+}
+
+#[cfg(target_os = "macos")]
+impl<'a> ProcessIndex<'a> {
+    fn new(processes: &'a [ProcessRecord]) -> Self {
+        let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
+        for process in processes {
+            children.entry(process.ppid).or_default().push(process.pid);
+        }
+        Self {
+            by_pid: processes
+                .iter()
+                .map(|process| (process.pid, process))
+                .collect(),
+            children,
+            order: processes.iter().map(|process| process.pid).collect(),
+        }
+    }
+
+    /// The host application owning `process`, walking its ancestry. Ancestry
+    /// rather than only the executable path, because a host can drive a
+    /// user-installed agent binary (ChatGPT can point its Codex tools at a
+    /// `codex` outside the bundle).
+    fn host_application_for(&self, process: &ProcessRecord) -> Option<&'static HostApplication> {
+        let mut current = Some(process);
+        let mut seen = HashSet::new();
+        while let Some(record) = current {
+            if let Some(host) = host_application(&record.executable) {
+                return Some(host);
+            }
+            if !seen.insert(record.pid) || record.ppid == 0 {
+                break;
+            }
+            current = self.by_pid.get(&record.ppid).copied();
+        }
+        None
+    }
+
+    fn has_agent_parent(&self, process: &ProcessRecord, kind: &str) -> bool {
+        let mut parent = process.ppid;
+        let mut seen = HashSet::new();
+        while parent != 0 && seen.insert(parent) {
+            let Some(candidate) = self.by_pid.get(&parent) else {
+                break;
+            };
+            if process_kind(candidate) == Some(kind) {
+                return true;
+            }
+            parent = candidate.ppid;
+        }
+        false
+    }
+
+    /// `root` and its descendants, in snapshot order.
+    fn tree_pids(&self, root: u32) -> Vec<u32> {
+        // A pid that vanished between the snapshot and this walk has no tree;
+        // matching the previous walk-up implementation avoids inventing one.
+        if !self.by_pid.contains_key(&root) {
+            return Vec::new();
+        }
+        let mut members = HashSet::new();
+        let mut stack = vec![root];
+        while let Some(pid) = stack.pop() {
+            if !members.insert(pid) {
+                continue;
+            }
+            if let Some(children) = self.children.get(&pid) {
+                stack.extend(children.iter().copied());
+            }
+        }
+        self.order
+            .iter()
+            .copied()
+            .filter(|pid| members.contains(pid))
+            .collect()
+    }
+
+    fn has_active_descendant(&self, root: u32, kind: &str) -> bool {
+        self.tree_pids(root).into_iter().any(|pid| {
+            pid != root
+                && self.by_pid.get(&pid).is_some_and(|process| {
+                    process_kind(process).is_none()
+                        && !(kind == "codex" && process.command.contains("codex-code-mode-host"))
+                })
+        })
+    }
+}
+
+#[cfg(all(target_os = "macos", test))]
 fn host_application_for(
     process: &ProcessRecord,
     processes: &[ProcessRecord],
 ) -> Option<&'static HostApplication> {
-    let by_pid: HashMap<_, _> = processes
-        .iter()
-        .map(|record| (record.pid, record))
-        .collect();
-    let mut current = Some(process);
-    let mut seen = HashSet::new();
-    while let Some(record) = current {
-        if let Some(host) = host_application(&record.executable) {
-            return Some(host);
-        }
-        if !seen.insert(record.pid) || record.ppid == 0 {
-            break;
-        }
-        current = by_pid.get(&record.ppid).copied();
-    }
-    None
+    ProcessIndex::new(processes).host_application_for(process)
 }
 
 /// The executed program's basename, matched against the known agent binaries.
@@ -405,75 +487,6 @@ fn is_bundled_in_application(path: &Path) -> bool {
             .as_os_str()
             .to_str()
             .is_some_and(|name| name.ends_with(".app"))
-    })
-}
-
-#[cfg(target_os = "macos")]
-fn has_process_agent_parent(
-    process: &ProcessRecord,
-    kind: &str,
-    processes: &[ProcessRecord],
-) -> bool {
-    let by_pid: HashMap<_, _> = processes
-        .iter()
-        .map(|process| (process.pid, process))
-        .collect();
-    let mut parent = process.ppid;
-    let mut seen = HashSet::new();
-    while parent != 0 && seen.insert(parent) {
-        let Some(candidate) = by_pid.get(&parent) else {
-            break;
-        };
-        if process_kind(candidate) == Some(kind) {
-            return true;
-        }
-        parent = candidate.ppid;
-    }
-    false
-}
-
-#[cfg(target_os = "macos")]
-fn process_tree_pids(root: u32, processes: &[ProcessRecord]) -> Vec<u32> {
-    let parents: HashMap<_, _> = processes
-        .iter()
-        .map(|process| (process.pid, process.ppid))
-        .collect();
-    processes
-        .iter()
-        .filter(|process| {
-            let mut current = process.pid;
-            let mut seen = HashSet::new();
-            loop {
-                if current == root {
-                    return true;
-                }
-                if !seen.insert(current) {
-                    return false;
-                }
-                let Some(parent) = parents.get(&current).copied() else {
-                    return false;
-                };
-                if parent == 0 {
-                    return false;
-                }
-                current = parent;
-            }
-        })
-        .map(|process| process.pid)
-        .collect()
-}
-
-#[cfg(target_os = "macos")]
-fn has_active_process_descendant(root: u32, kind: &str, processes: &[ProcessRecord]) -> bool {
-    process_tree_pids(root, processes).into_iter().any(|pid| {
-        pid != root
-            && processes
-                .iter()
-                .find(|process| process.pid == pid)
-                .is_some_and(|process| {
-                    process_kind(process).is_none()
-                        && !(kind == "codex" && process.command.contains("codex-code-mode-host"))
-                })
     })
 }
 

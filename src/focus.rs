@@ -44,7 +44,7 @@ fn activate_windows_process_window(pid: u32) -> bool {
 
 #[cfg(target_os = "macos")]
 fn focus_macos(pid: u32) -> bool {
-    let tty = tty_for_pid(pid);
+    let tty = crate::macos_process::tty_for_pid(pid);
     if tty.as_deref().is_some_and(focus_exact_terminal_session) {
         return true;
     }
@@ -75,21 +75,6 @@ fn detect_host_application(ancestry: &str) -> Option<&'static str> {
 }
 
 #[cfg(target_os = "macos")]
-fn tty_for_pid(pid: u32) -> Option<String> {
-    let output = Command::new("/usr/sbin/lsof")
-        .args(["-a", "-p", &pid.to_string(), "-d", "0,1,2", "-Fn"])
-        .output()
-        .ok()?;
-    output.status.success().then_some(())?;
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .find_map(|line| {
-            line.strip_prefix("n/dev/tty")
-                .map(|suffix| format!("/dev/tty{suffix}"))
-        })
-}
-
-#[cfg(target_os = "macos")]
 fn focus_exact_terminal_session(tty: &str) -> bool {
     Command::new("/usr/bin/osascript")
         .arg("-e")
@@ -102,21 +87,31 @@ fn focus_exact_terminal_session(tty: &str) -> bool {
 
 #[cfg(target_os = "macos")]
 fn process_ancestry(pid: u32) -> String {
+    // One `ps` snapshot instead of one fork per ancestor: the click path used
+    // to spend up to 16 round trips before the app could be activated.
+    let Ok(output) = Command::new("/bin/ps")
+        .args(["-axo", "pid=,ppid=,command="])
+        .output()
+    else {
+        return String::new();
+    };
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let table: std::collections::HashMap<u32, (u32, &str)> = stdout
+        .lines()
+        .filter_map(|line| {
+            let (pid, rest) = line.trim_start().split_once(char::is_whitespace)?;
+            let (ppid, command) = rest.trim_start().split_once(char::is_whitespace)?;
+            let command = command.trim();
+            (!command.is_empty()).then_some((pid.parse().ok()?, (ppid.parse().ok()?, command)))
+        })
+        .collect();
     let mut commands = Vec::new();
     let mut current = pid;
     for _ in 0..16 {
-        let Ok(output) = Command::new("/bin/ps")
-            .args(["-o", "ppid=", "-o", "command=", "-p", &current.to_string()])
-            .output()
-        else {
+        let Some(&(parent, command)) = table.get(&current) else {
             break;
         };
-        let line = String::from_utf8_lossy(&output.stdout);
-        let mut fields = line.split_whitespace();
-        let Some(parent) = fields.next().and_then(|value| value.parse::<u32>().ok()) else {
-            break;
-        };
-        commands.push(fields.collect::<Vec<_>>().join(" "));
+        commands.push(command.to_owned());
         if parent <= 1 || parent == current {
             break;
         }

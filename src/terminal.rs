@@ -72,7 +72,7 @@ fn probe_codex_sync(pid: u32) -> Option<AgentState> {
     }
     #[cfg(target_os = "macos")]
     {
-        let tty = tty_for_pid(pid)?;
+        let tty = crate::macos_process::tty_for_pid(pid)?;
         let result = Command::new("/usr/bin/osascript")
             .arg("-e")
             .arg(include_str!("terminal.applescript"))
@@ -85,20 +85,6 @@ fn probe_codex_sync(pid: u32) -> Option<AgentState> {
         }
         parse_terminal_output(&String::from_utf8_lossy(&result.stdout), &tty)
     }
-}
-
-#[cfg(target_os = "macos")]
-fn tty_for_pid(pid: u32) -> Option<String> {
-    let output = Command::new("/usr/sbin/lsof")
-        .args(["-a", "-p", &pid.to_string(), "-d", "0,1,2", "-Fn"])
-        .output()
-        .ok()?;
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .find_map(|line| {
-            line.strip_prefix("n/dev/tty")
-                .map(|suffix| format!("/dev/tty{suffix}"))
-        })
 }
 
 fn parse_terminal_output(output: &str, target_tty: &str) -> Option<AgentState> {
