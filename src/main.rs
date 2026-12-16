@@ -27,6 +27,7 @@ mod notification_settings;
 mod notifications;
 mod opencode;
 mod pi;
+mod pricing;
 mod session;
 mod startup;
 mod terminal;
@@ -264,6 +265,7 @@ fn main() -> Result<()> {
             for line in table_lines(&usage_table(&[], &snapshot, &config)) {
                 println!("{line}");
             }
+            println!("{}", cost_note(&snapshot));
         } else {
             println!("{}", serde_json::to_string_pretty(&snapshot)?);
         }
@@ -704,8 +706,13 @@ impl App {
                 item.set_enabled(!instance.informational && instance.state != AgentState::Stopped);
             }
             if !menu.table.is_empty() {
-                let rows = usage_table(&self.current, &self.usage.snapshot(), &self.config);
-                for (item, text) in menu.table.iter().zip(table_lines(&rows)) {
+                let snapshot = self.usage.snapshot();
+                let rows = usage_table(&self.current, &snapshot, &self.config);
+                let mut lines = table_lines(&rows);
+                if self.config.show_usage {
+                    lines.push(cost_note(&snapshot));
+                }
+                for (item, text) in menu.table.iter().zip(lines) {
                     item.set_text(text);
                 }
                 if let Some(period) = &menu.usage_period {
@@ -796,7 +803,8 @@ impl App {
         let mut table_rows: Vec<IconMenuItem> = Vec::new();
         let mut usage_period_items = Vec::new();
         let mut usage_period_menu = None;
-        let table = usage_table(&self.current, &self.usage.snapshot(), &self.config);
+        let snapshot = self.usage.snapshot();
+        let table = usage_table(&self.current, &snapshot, &self.config);
         if table.len() > 1 {
             let _ = menu.append(&PredefinedMenuItem::separator());
             if self.config.show_usage {
@@ -817,6 +825,11 @@ impl App {
             let blank = blank_menu_icon();
             for text in table_lines(&table) {
                 let item = IconMenuItem::new(text, false, blank.clone(), None);
+                let _ = menu.append(&item);
+                table_rows.push(item);
+            }
+            if self.config.show_usage {
+                let item = IconMenuItem::new(cost_note(&snapshot), false, blank.clone(), None);
                 let _ = menu.append(&item);
                 table_rows.push(item);
             }
@@ -2049,10 +2062,27 @@ fn output_text(counts: Option<&usage::TokenCounts>) -> String {
 }
 
 fn cost_text(counts: Option<&usage::TokenCounts>) -> String {
-    counts
-        .and_then(|counts| counts.cost)
-        .map(|cost| format!("${cost:.2}"))
-        .unwrap_or_else(|| TABLE_EMPTY.to_owned())
+    match counts.and_then(|counts| counts.cost) {
+        Some(cost) if cost.source == usage::CostSource::Recorded && !cost.partial => {
+            format!("${:.2}", cost.usd)
+        }
+        // A mixed total contains an estimate even when part of it came from a
+        // record; the approximation sign is what tells the reader so.
+        Some(cost) => format!("≈${:.2}", cost.usd),
+        None => TABLE_EMPTY.to_owned(),
+    }
+}
+
+/// The line under the cost row: which source the figures came from, and when
+/// the public catalog was fetched. Shown even before the catalog is available
+/// so the absence of an estimate is explained rather than a surprise.
+pub(crate) fn cost_note(snapshot: &usage::UsageSnapshot) -> String {
+    match &snapshot.pricing {
+        Some(info) => {
+            i18n::text("usage_cost_note").replace("{date}", &pricing::date_label(info.fetched_at))
+        }
+        None => i18n::text("usage_cost_note_unavailable").to_owned(),
+    }
 }
 
 /// Plain text rows for the CLI and for platforms whose menus cannot be
@@ -3439,8 +3469,9 @@ mod usage_table_tests {
         TokenCounts {
             input,
             input_cached: cached,
+            input_cache_write: 0,
             output,
-            cost,
+            cost: cost.map(usage::Cost::recorded),
         }
     }
 
@@ -3453,11 +3484,8 @@ mod usage_table_tests {
         if snapshot.has_data {
             let mut total = TokenCounts::default();
             for agent in &snapshot.agents {
-                if let Some(counts) = agent.counts {
-                    total.input += counts.input;
-                    total.input_cached += counts.input_cached;
-                    total.output += counts.output;
-                    total.cost = Some(total.cost.unwrap_or(0.0) + counts.cost.unwrap_or(0.0));
+                if let Some(counts) = &agent.counts {
+                    total.add(counts);
                 }
             }
             snapshot.total = total;
@@ -3575,6 +3603,53 @@ mod usage_table_tests {
             cell(&rows, 6, 2),
             (TABLE_EMPTY.to_owned(), CellStyle::Muted)
         );
+    }
+
+    #[test]
+    fn estimated_costs_are_marked_so_the_source_is_visible() {
+        let mut estimated = counts(1_000_000, 0, 10_000, None);
+        estimated.cost = Some(usage::Cost::estimated(0.148, false));
+        let snap = snapshot(vec![Some(estimated)]);
+        let rows = usage_table(&[], &snap, &table_config(true, true, true));
+        assert_eq!(cell(&rows, 6, 2).0, "≈$0.15");
+        assert_eq!(cell(&rows, 6, 1).0, "≈$0.15");
+
+        // Adding a recorded agent to an estimate makes the total mixed; it
+        // still carries the approximation sign.
+        let mixed = snapshot(vec![
+            Some(counts(1_000_000, 0, 10_000, Some(1.0))),
+            Some(estimated),
+        ]);
+        let rows = usage_table(&[], &mixed, &table_config(true, true, true));
+        assert_eq!(cell(&rows, 6, 2).0, "$1.00");
+        assert_eq!(cell(&rows, 6, 3).0, "≈$0.15");
+        assert_eq!(cell(&rows, 6, 1).0, "≈$1.15");
+
+        // A recorded amount that could not cover every model is a lower bound,
+        // so it must not look exact either.
+        let mut partial = counts(1_000_000, 0, 10_000, Some(1.0));
+        partial.cost.as_mut().expect("cost").partial = true;
+        let snap = snapshot(vec![Some(partial)]);
+        let rows = usage_table(&[], &snap, &table_config(true, true, true));
+        assert_eq!(cell(&rows, 6, 2).0, "≈$1.00");
+    }
+
+    #[test]
+    fn the_cost_note_names_the_public_price_source_and_its_date() {
+        let mut snapshot = fill();
+        assert_eq!(
+            cost_note(&snapshot),
+            i18n::text("usage_cost_note_unavailable")
+        );
+        snapshot.pricing = Some(pricing::PriceInfo {
+            source: "models.dev",
+            fetched_at: 1_791_000_000,
+        });
+        assert_eq!(
+            cost_note(&snapshot),
+            i18n::text("usage_cost_note").replace("{date}", "2026-10-03")
+        );
+        assert!(cost_note(&snapshot).contains("models.dev"));
     }
 
     #[test]

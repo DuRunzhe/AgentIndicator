@@ -97,33 +97,98 @@ impl Period {
 ///   separately. Output has no cache to hit: every output token is decoded, and
 ///   the caching providers all offer lives on the input side. The table therefore
 ///   shows the output count alone and keeps the `total/hit` shape for input.
-/// * `cost` — a real amount only where the agent records one (OpenCode, Pi).
+/// * `input_cache_write` — the part of `input` written into the prompt cache.
+///   It is only shown to the cost estimator; the table's rows keep their
+///   four-counter shape.
+/// * `cost` — a recorded amount where the agent supplies one, otherwise an
+///   estimate computed from the public models.dev price catalog.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
 pub struct TokenCounts {
     pub input: u64,
     pub input_cached: u64,
+    pub input_cache_write: u64,
     pub output: u64,
-    pub cost: Option<f64>,
+    pub cost: Option<Cost>,
+}
+
+/// Where a cost figure came from. `Mixed` only appears after totals add a
+/// recorded amount and an estimate together.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CostSource {
+    Recorded,
+    Estimated,
+    Mixed,
+}
+
+/// A dollar amount plus what the user needs to know to read it.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct Cost {
+    pub usd: f64,
+    pub source: CostSource,
+    /// True when some usage with no recorded cost could not be priced from the
+    /// public catalog either, so the amount is a lower bound.
+    pub partial: bool,
+}
+
+impl Cost {
+    pub fn recorded(usd: f64) -> Self {
+        Self {
+            usd,
+            source: CostSource::Recorded,
+            partial: false,
+        }
+    }
+
+    pub fn estimated(usd: f64, partial: bool) -> Self {
+        Self {
+            usd,
+            source: CostSource::Estimated,
+            partial,
+        }
+    }
+
+    pub(crate) fn join(self, other: Self) -> Self {
+        Self {
+            usd: self.usd + other.usd,
+            source: match (self.source, other.source) {
+                (CostSource::Recorded, CostSource::Recorded) => CostSource::Recorded,
+                (CostSource::Estimated, CostSource::Estimated) => CostSource::Estimated,
+                _ => CostSource::Mixed,
+            },
+            partial: self.partial || other.partial,
+        }
+    }
 }
 
 impl TokenCounts {
-    fn add(&mut self, other: &Self) {
+    pub(crate) fn add(&mut self, other: &Self) {
         self.input = self.input.saturating_add(other.input);
         self.input_cached = self.input_cached.saturating_add(other.input_cached);
+        self.input_cache_write = self
+            .input_cache_write
+            .saturating_add(other.input_cache_write);
         self.output = self.output.saturating_add(other.output);
         self.cost = match (self.cost, other.cost) {
             (None, None) => None,
-            (left, right) => Some(left.unwrap_or(0.0) + right.unwrap_or(0.0)),
+            (Some(left), None) => Some(left),
+            (None, Some(right)) => Some(right),
+            (Some(left), Some(right)) => Some(left.join(right)),
         };
     }
 }
 
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct AgentUsage {
     pub kind: &'static str,
     /// `None` when the agent has no records in the window, so the row reads as
     /// "no data" instead of a row of zeros.
     pub counts: Option<TokenCounts>,
+    /// Tokens whose records had no cost, grouped by the model that produced
+    /// them. The pricing pass consumes this; it is not shown in the JSON
+    /// diagnostic output.
+    #[serde(skip)]
+    pub(crate) unpriced: BTreeMap<String, TokenCounts>,
 }
 
 /// The whole table: one row per agent in [`RESOURCE_AGENTS`] order, plus the sum.
@@ -135,6 +200,10 @@ pub struct UsageSnapshot {
     /// True when at least one agent reported something, so the total row knows
     /// the difference between "everything is zero" and "nothing was read".
     pub has_data: bool,
+    /// Set after the public price catalog was applied. Its absence means the
+    /// costs above are recorded values only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pricing: Option<crate::pricing::PriceInfo>,
 }
 
 impl UsageSnapshot {
@@ -143,10 +212,15 @@ impl UsageSnapshot {
             period,
             agents: RESOURCE_AGENTS
                 .iter()
-                .map(|kind| AgentUsage { kind, counts: None })
+                .map(|kind| AgentUsage {
+                    kind,
+                    counts: None,
+                    unpriced: BTreeMap::new(),
+                })
                 .collect(),
             total: TokenCounts::default(),
             has_data: false,
+            pricing: None,
         }
     }
 }
@@ -235,7 +309,12 @@ fn cursor_desktop_db(home: &Path) -> PathBuf {
 /// One-shot scan, as `--diagnose-usage` needs it.
 pub fn scan(period: Period) -> UsageSnapshot {
     match Roots::system() {
-        Some(roots) => Scanner::new().scan(&roots, period, SystemTime::now()),
+        Some(roots) => {
+            let mut snapshot = Scanner::new().scan(&roots, period, SystemTime::now());
+            let book = crate::pricing::load_cached();
+            crate::pricing::apply_pricing(&mut snapshot, &book);
+            snapshot
+        }
         None => UsageSnapshot::empty(period),
     }
 }
@@ -366,6 +445,7 @@ impl Scanner {
         for (agent, totals) in snapshot.agents.iter_mut().zip(per_agent) {
             if totals.records > 0 {
                 agent.counts = Some(totals.counts);
+                agent.unpriced = totals.unpriced;
                 snapshot.total.add(&totals.counts);
                 snapshot.has_data = true;
             }
@@ -387,11 +467,10 @@ impl Scanner {
             if !touched_since(&file, start) {
                 continue;
             }
-            let (records, counts) = self
+            let (records, counts, unpriced) = self
                 .bucket(kind, &file, offsets)
                 .between(start_day, last_day);
-            totals.records += records;
-            totals.counts.add(&counts);
+            totals.add(&Totals::from_parts(records, counts, unpriced));
         }
         totals
     }
@@ -412,10 +491,10 @@ impl Scanner {
         if !path.is_file() || !touched_since(path, start) {
             return Totals::default();
         }
-        let (records, counts) = self
+        let (records, counts, unpriced) = self
             .bucket(Kind::CursorDesktop, path, offsets)
             .between(start_day, last_day);
-        Totals { records, counts }
+        Totals::from_parts(records, counts, unpriced)
     }
 
     fn gemini_totals(
@@ -431,11 +510,10 @@ impl Scanner {
             if !touched_since(&file, start) {
                 continue;
             }
-            let (records, counts) = self
+            let (records, counts, unpriced) = self
                 .bucket(Kind::Gemini, &file, offsets)
                 .between(start_day, last_day);
-            totals.records += records;
-            totals.counts.add(&counts);
+            totals.add(&Totals::from_parts(records, counts, unpriced));
         }
         totals
     }
@@ -508,32 +586,83 @@ enum Kind {
 /// Records of one file, grouped by local day.
 #[derive(Default)]
 struct Bucket {
-    days: BTreeMap<i32, (u64, TokenCounts)>,
+    days: BTreeMap<i32, DayBucket>,
+}
+
+#[derive(Default)]
+struct DayBucket {
+    records: u64,
+    counts: TokenCounts,
+    /// Tokens without a recorded cost, grouped by the model that produced
+    /// them.  Deliberately kept apart from `counts`: the pricing pass adds an
+    /// estimate without double-counting the amount the agent already reported.
+    unpriced: BTreeMap<String, TokenCounts>,
 }
 
 impl Bucket {
-    fn push(&mut self, at: i64, counts: TokenCounts, offsets: &mut Offsets) {
+    /// Add one response. `model` is only needed when the record has no cost of
+    /// its own; the model is otherwise free to be None.
+    fn push(&mut self, at: i64, counts: TokenCounts, model: Option<&str>, offsets: &mut Offsets) {
         let day = self.days.entry(offsets.day(at)).or_default();
-        day.0 += 1;
-        day.1.add(&counts);
+        day.records += 1;
+        day.counts.add(&counts);
+        if counts.cost.is_none() && (counts.input > 0 || counts.output > 0) {
+            let key = model
+                .map(str::trim)
+                .filter(|model| !model.is_empty())
+                .unwrap_or_default()
+                .to_owned();
+            day.unpriced.entry(key).or_default().add(&counts);
+        }
     }
 
     /// Everything inside the inclusive day range, and how many records that was.
-    fn between(&self, first_day: i32, last_day: i32) -> (u64, TokenCounts) {
+    fn between(
+        &self,
+        first_day: i32,
+        last_day: i32,
+    ) -> (u64, TokenCounts, BTreeMap<String, TokenCounts>) {
         let mut records = 0;
         let mut counts = TokenCounts::default();
-        for (day_records, day_counts) in self.days.range(first_day..=last_day).map(|(_, day)| day) {
-            records += day_records;
-            counts.add(day_counts);
+        let mut unpriced: BTreeMap<String, TokenCounts> = BTreeMap::new();
+        for day in self.days.range(first_day..=last_day).map(|(_, day)| day) {
+            records += day.records;
+            counts.add(&day.counts);
+            for (model, tokens) in &day.unpriced {
+                unpriced.entry(model.clone()).or_default().add(tokens);
+            }
         }
-        (records, counts)
+        (records, counts, unpriced)
     }
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct Totals {
     counts: TokenCounts,
     records: u64,
+    unpriced: BTreeMap<String, TokenCounts>,
+}
+
+impl Totals {
+    fn add(&mut self, other: &Self) {
+        self.counts.add(&other.counts);
+        self.records += other.records;
+        for (model, tokens) in &other.unpriced {
+            self.unpriced.entry(model.clone()).or_default().add(tokens);
+        }
+    }
+
+    fn from_parts(
+        records: u64,
+        counts: TokenCounts,
+        unpriced: BTreeMap<String, TokenCounts>,
+    ) -> Self {
+        Self {
+            counts,
+            records,
+            unpriced,
+        }
+    }
 }
 
 /// Local UTC offsets, resolved once per hour of record time. A per-record call
@@ -619,16 +748,19 @@ fn claude_file(path: &Path, offsets: &mut Offsets) -> Bucket {
             }
         }
         let cached = u64_of(usage, "cache_read_input_tokens");
+        let cache_write = u64_of(usage, "cache_creation_input_tokens");
         bucket.push(
             at,
             TokenCounts {
                 input: u64_of(usage, "input_tokens")
-                    .saturating_add(u64_of(usage, "cache_creation_input_tokens"))
+                    .saturating_add(cache_write)
                     .saturating_add(cached),
                 input_cached: cached,
+                input_cache_write: cache_write,
                 output: u64_of(usage, "output_tokens"),
                 cost: None,
             },
+            value["message"]["model"].as_str(),
             offsets,
         );
     }
@@ -642,7 +774,17 @@ fn claude_file(path: &Path, offsets: &mut Offsets) -> Bucket {
 fn codex_file(path: &Path, offsets: &mut Offsets) -> Bucket {
     let mut bucket = Bucket::default();
     let mut previous: Option<TokenCounts> = None;
+    let mut model: Option<String> = None;
     for value in jsonl(path) {
+        if value["type"] == "turn_context" {
+            if let Some(found) = value["payload"]["model"]
+                .as_str()
+                .filter(|model| !model.is_empty())
+            {
+                model = Some(found.to_owned());
+            }
+            continue;
+        }
         if value["type"] != "event_msg" || value["payload"]["type"] != "token_count" {
             continue;
         }
@@ -653,6 +795,7 @@ fn codex_file(path: &Path, offsets: &mut Offsets) -> Bucket {
         let current = TokenCounts {
             input: u64_of(usage, "input_tokens"),
             input_cached: u64_of(usage, "cached_input_tokens"),
+            input_cache_write: 0,
             output: u64_of(usage, "output_tokens"),
             cost: None,
         };
@@ -665,6 +808,7 @@ fn codex_file(path: &Path, offsets: &mut Offsets) -> Bucket {
                 let last_turn = TokenCounts {
                     input: u64_of(&info["last_token_usage"], "input_tokens"),
                     input_cached: u64_of(&info["last_token_usage"], "cached_input_tokens"),
+                    input_cache_write: 0,
                     output: u64_of(&info["last_token_usage"], "output_tokens"),
                     cost: None,
                 };
@@ -674,6 +818,7 @@ fn codex_file(path: &Path, offsets: &mut Offsets) -> Bucket {
                     TokenCounts {
                         input: current.input.min(last_turn.input),
                         input_cached: current.input_cached.min(last_turn.input_cached),
+                        input_cache_write: 0,
                         output: current.output.min(last_turn.output),
                         cost: None,
                     }
@@ -682,6 +827,7 @@ fn codex_file(path: &Path, offsets: &mut Offsets) -> Bucket {
             Some(previous) => TokenCounts {
                 input: current.input.saturating_sub(previous.input),
                 input_cached: current.input_cached.saturating_sub(previous.input_cached),
+                input_cache_write: 0,
                 output: current.output.saturating_sub(previous.output),
                 cost: None,
             },
@@ -690,7 +836,7 @@ fn codex_file(path: &Path, offsets: &mut Offsets) -> Bucket {
         let Some(at) = value["timestamp"].as_str().and_then(parse_rfc3339_millis) else {
             continue;
         };
-        bucket.push(at, delta, offsets);
+        bucket.push(at, delta, model.as_deref(), offsets);
     }
     bucket
 }
@@ -720,16 +866,19 @@ fn pi_file(path: &Path, offsets: &mut Offsets) -> Bucket {
             }
         }
         let cached = u64_of(usage, "cacheRead");
+        let cache_write = u64_of(usage, "cacheWrite");
         bucket.push(
             at,
             TokenCounts {
                 input: u64_of(usage, "input")
-                    .saturating_add(u64_of(usage, "cacheWrite"))
+                    .saturating_add(cache_write)
                     .saturating_add(cached),
                 input_cached: cached,
+                input_cache_write: cache_write,
                 output: u64_of(usage, "output"),
-                cost: usage["cost"]["total"].as_f64(),
+                cost: usage["cost"]["total"].as_f64().map(Cost::recorded),
             },
+            message["model"].as_str(),
             offsets,
         );
     }
@@ -751,9 +900,11 @@ fn gemini_file(path: &Path, offsets: &mut Offsets) -> Bucket {
             TokenCounts {
                 input: record.input,
                 input_cached: record.input_cached,
+                input_cache_write: 0,
                 output: record.output,
                 cost: None,
             },
+            record.model.as_deref(),
             offsets,
         );
     }
@@ -778,9 +929,11 @@ fn grok_file(path: &Path, offsets: &mut Offsets) -> Bucket {
             TokenCounts {
                 input: record.input,
                 input_cached: record.input_cached,
+                input_cache_write: record.input_cache_write,
                 output: record.output,
-                cost: record.cost,
+                cost: record.cost.map(Cost::recorded),
             },
+            None,
             offsets,
         );
     }
@@ -847,9 +1000,11 @@ fn cursor_desktop_file(path: &Path, offsets: &mut Offsets) -> Bucket {
             TokenCounts {
                 input: record.input,
                 input_cached: record.input_cached,
+                input_cache_write: 0,
                 output: record.output,
                 cost: None,
             },
+            record.model.as_deref(),
             offsets,
         );
     }
@@ -892,8 +1047,9 @@ fn opencode(database: &Path, start: i64, end: i64) -> Totals {
                 .saturating_add(cache_read.max(0) as u64)
                 .saturating_add(cache_write.max(0) as u64),
             input_cached: cache_read.max(0) as u64,
+            input_cache_write: cache_write.max(0) as u64,
             output: output.max(0) as u64,
-            cost: Some(cost),
+            cost: Some(Cost::recorded(cost)),
         };
     }
     totals
@@ -951,15 +1107,26 @@ fn deepseek(root: &Path, start: i64, end: i64) -> Totals {
             continue;
         }
         let cached = u64_of(totals_row, "cacheReadTokens");
-        totals.records += 1;
-        totals.counts.add(&TokenCounts {
+        let cache_write = u64_of(totals_row, "cacheWriteTokens");
+        let counts = TokenCounts {
             input: u64_of(totals_row, "uncachedInputTokens")
-                .saturating_add(u64_of(totals_row, "cacheWriteTokens"))
+                .saturating_add(cache_write)
                 .saturating_add(cached),
             input_cached: cached,
+            input_cache_write: cache_write,
             output: u64_of(totals_row, "outputTokens"),
             cost: None,
-        });
+        };
+        totals.records += 1;
+        totals.counts.add(&counts);
+        if counts.input > 0 || counts.output > 0 {
+            let model = record["rows"]["modelSelection"]["val"]["lastUsed"]["model"]
+                .as_str()
+                .or_else(|| record["rows"]["compactionAnsweredRoute"]["val"]["model"].as_str())
+                .unwrap_or_default()
+                .to_owned();
+            totals.unpriced.entry(model).or_default().add(&counts);
+        }
     }
     totals
 }
@@ -988,17 +1155,20 @@ impl Worker {
         let flag = Arc::clone(&loading);
         thread::spawn(move || {
             let mut scanner = Scanner::new();
+            let prices = Arc::new(crate::pricing::PriceStore::load());
             let mut period = period;
             loop {
-                let next = match Roots::system() {
+                let mut next = match Roots::system() {
                     Some(roots) => scanner.scan(&roots, period, SystemTime::now()),
                     None => UsageSnapshot::empty(period),
                 };
+                crate::pricing::apply_pricing(&mut next, &prices.book());
                 if let Ok(mut slot) = shared.lock() {
                     *slot = next;
                 }
                 flag.store(false, Ordering::Relaxed);
                 wake();
+                prices.refresh_if_due();
                 match receiver.recv_timeout(REFRESH_INTERVAL) {
                     Ok(mut requested) => {
                         // The switch is a single click, but coalesce a burst so
@@ -1216,6 +1386,7 @@ mod tests {
                 "timestamp": "2026-10-17T09:00:00.000Z",
                 "message": {
                     "id": id,
+                    "model": "claude-sonnet-4-5",
                     "usage": {
                         "input_tokens": input,
                         "cache_creation_input_tokens": 7,
@@ -1243,8 +1414,14 @@ mod tests {
         assert_eq!(totals.records, 2, "the duplicated record is counted once");
         assert_eq!(totals.counts.input, 100 + 7 + 900 + 5 + 7);
         assert_eq!(totals.counts.input_cached, 900);
+        assert_eq!(totals.counts.input_cache_write, 14);
         assert_eq!(totals.counts.output, 13);
         assert_eq!(totals.counts.cost, None);
+        let unpriced = totals
+            .unpriced
+            .get("claude-sonnet-4-5")
+            .expect("the model is kept for pricing");
+        assert_eq!(unpriced.input, 100 + 7 + 900 + 5 + 7);
     }
 
     #[test]
@@ -1266,10 +1443,16 @@ mod tests {
             })
             .to_string()
         };
+        let context = json!({
+            "type": "turn_context",
+            "payload": { "model": "gpt-5.4" }
+        })
+        .to_string();
         write(
             &dir.join("codex/2026/10/17/rollout-a.jsonl"),
             &format!(
-                "{}\n{}\n{}\n{}\n",
+                "{}\n{}\n{}\n{}\n{}\n",
+                context,
                 event("2026-10-16T10:00:00.000Z", 100, 50, 10),
                 event("2026-10-16T11:00:00.000Z", 200, 100, 20),
                 event("2026-10-17T10:00:00.000Z", 700, 400, 80),
@@ -1285,6 +1468,10 @@ mod tests {
             "cumulative deltas add up to the last"
         );
         assert_eq!(all.counts.output, 120);
+        assert_eq!(
+            all.unpriced.get("gpt-5.4").map(|tokens| tokens.input),
+            Some(1000)
+        );
 
         // From the 17th on, only the last two turns count: the earlier deltas
         // stay in their own day bucket instead of inflating today.
@@ -1376,7 +1563,7 @@ mod tests {
         assert_eq!(totals.counts.input, 10 + 90 + 1);
         assert_eq!(totals.counts.input_cached, 90);
         assert_eq!(totals.counts.output, 5);
-        assert_eq!(totals.counts.cost, Some(0.25));
+        assert_eq!(totals.counts.cost, Some(Cost::recorded(0.25)));
     }
 
     #[test]
@@ -1389,6 +1576,7 @@ mod tests {
                 "id": id,
                 "timestamp": "2026-05-23T13:24:20.988Z",
                 "type": "gemini",
+                "model": "gemini-2.5-flash",
                 "content": "ok",
                 "tokens": {
                     "input": input,
@@ -1423,6 +1611,13 @@ mod tests {
         assert_eq!(counts.input, 103, "the tool-use prompt is input too");
         assert_eq!(counts.input_cached, 80);
         assert_eq!(counts.output, 12, "thinking is output too");
+        assert_eq!(
+            gemini
+                .unpriced
+                .get("gemini-2.5-flash")
+                .map(|tokens| tokens.input),
+            Some(103)
+        );
 
         // The whole-object record must land in the right local day.
         assert!(at >= window_start(Period::Day, now));
@@ -1466,9 +1661,10 @@ mod tests {
         );
         assert_eq!(totals.records, 2, "the re-emitted turn is counted once");
         assert_eq!(totals.counts.input, 127);
-        assert_eq!(totals.counts.input_cached, 54);
+        assert_eq!(totals.counts.input_cached, 50);
+        assert_eq!(totals.counts.input_cache_write, 4);
         assert_eq!(totals.counts.output, 15);
-        assert_eq!(totals.counts.cost, Some(0.3));
+        assert_eq!(totals.counts.cost, Some(Cost::recorded(0.3)));
     }
 
     #[test]
@@ -1497,6 +1693,19 @@ mod tests {
         insert("a1", 100, 10);
         insert("a2", 50, 5);
         insert("a3", 0, 0);
+        connection
+            .execute(
+                "INSERT INTO cursorDiskKV (key, value) VALUES (?1, ?2)",
+                rusqlite::params![
+                    "composerData:c1",
+                    json!({
+                        "composerId": "c1",
+                        "modelConfig": { "modelName": "claude-4.5-sonnet-thinking" }
+                    })
+                    .to_string()
+                ],
+            )
+            .expect("insert composer");
         let mut scanner = Scanner::new();
         let mut offsets = Offsets::fixed(0);
         let totals = scanner.cursor_desktop_totals(&path, 0, 0, i32::MAX, &mut offsets);
@@ -1505,6 +1714,14 @@ mod tests {
         assert_eq!(totals.counts.input_cached, 0);
         assert_eq!(totals.counts.output, 15);
         assert_eq!(totals.counts.cost, None);
+        assert_eq!(
+            totals
+                .unpriced
+                .get("claude-4.5-sonnet-thinking")
+                .map(|tokens| tokens.input),
+            Some(150),
+            "a `default` bubble takes its composer's model"
+        );
     }
 
     #[test]
@@ -1621,7 +1838,7 @@ mod tests {
         assert_eq!(totals.counts.input, 131);
         assert_eq!(totals.counts.input_cached, 100);
         assert_eq!(totals.counts.output, 15, "reasoning is output too");
-        assert_eq!(totals.counts.cost, Some(0.5));
+        assert_eq!(totals.counts.cost, Some(Cost::recorded(0.5)));
     }
 
     #[test]
@@ -1639,6 +1856,10 @@ mod tests {
                             "cacheReadTokens": read,
                             "cacheWriteTokens": 2,
                             "outputTokens": output
+                        }}},
+                        "modelSelection": { "val": { "lastUsed": {
+                            "provider": "deepseek-account",
+                            "model": "deepseek-flash"
                         }}},
                         "sessionListMetadata": { "val": { "lastPromptAt": last_prompt } }
                     }
@@ -1662,7 +1883,15 @@ mod tests {
         assert_eq!(totals.records, 1, "only the session active in the window");
         assert_eq!(totals.counts.input, 500 + 1_000 + 2);
         assert_eq!(totals.counts.input_cached, 1_000);
+        assert_eq!(totals.counts.input_cache_write, 2);
         assert_eq!(totals.counts.output, 60);
+        assert_eq!(
+            totals
+                .unpriced
+                .get("deepseek-flash")
+                .map(|tokens| tokens.input),
+            Some(1_502)
+        );
     }
 
     #[test]

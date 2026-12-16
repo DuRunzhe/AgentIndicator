@@ -517,6 +517,7 @@ pub(crate) struct MessageUsage {
     pub input: u64,
     pub input_cached: u64,
     pub output: u64,
+    pub model: Option<String>,
 }
 
 /// Every billed message in a session file, in the order the records replayed.
@@ -548,6 +549,7 @@ pub(crate) fn usage_records(path: &Path) -> Vec<MessageUsage> {
                 input_cached: tokens.get("cached").and_then(Value::as_u64).unwrap_or(0),
                 output: tokens.get("output").and_then(Value::as_u64).unwrap_or(0)
                     + tokens.get("thoughts").and_then(Value::as_u64).unwrap_or(0),
+                model: message["model"].as_str().map(str::to_owned),
             })
         })
         .collect()

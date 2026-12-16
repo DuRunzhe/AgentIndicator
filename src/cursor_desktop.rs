@@ -742,6 +742,7 @@ pub(crate) struct UsageRecord {
     pub input: u64,
     pub input_cached: u64,
     pub output: u64,
+    pub model: Option<String>,
 }
 
 /// Every billed bubble in the global database, keyed by its own timestamp.
@@ -753,16 +754,19 @@ pub(crate) fn usage_records(db: &Path) -> Vec<UsageRecord> {
     let Some(table) = kv_table(&connection) else {
         return Vec::new();
     };
-    let sql = format!("SELECT value FROM {table} WHERE key LIKE 'bubbleId:%'");
+    let composer_models = usage_composer_models(&connection, table);
+    let sql = format!("SELECT key, value FROM {table} WHERE key LIKE 'bubbleId:%'");
     let Ok(mut statement) = connection.prepare(&sql) else {
         return Vec::new();
     };
-    let Ok(rows) = statement.query_map([], |row| row.get::<_, SqlValue>(0)) else {
+    let Ok(rows) = statement.query_map([], |row| {
+        Ok((row.get::<_, SqlValue>(0)?, row.get::<_, SqlValue>(1)?))
+    }) else {
         return Vec::new();
     };
     let mut records = Vec::new();
     for row in rows.flatten() {
-        let Some(bubble) = json_blob(&row) else {
+        let Some(bubble) = json_blob(&row.1) else {
             continue;
         };
         let Some(at) = bubble["createdAt"]
@@ -777,14 +781,70 @@ pub(crate) fn usage_records(db: &Path) -> Vec<UsageRecord> {
         if input == 0 && output == 0 {
             continue;
         }
+        let composer_id = match &row.0 {
+            SqlValue::Text(text) => text.split(':').nth(1),
+            SqlValue::Blob(bytes) => std::str::from_utf8(bytes)
+                .ok()
+                .and_then(|text| text.split(':').nth(1)),
+            _ => None,
+        };
+        let model = bubble["modelInfo"]["modelName"]
+            .as_str()
+            .and_then(usable_model)
+            .or_else(|| {
+                composer_id
+                    .and_then(|id| composer_models.get(id))
+                    .map(String::as_str)
+            })
+            .map(str::to_owned);
         records.push(UsageRecord {
             at,
             input,
             input_cached: 0,
             output,
+            model,
         });
     }
     records
+}
+
+/// A bubble's own model label wins when it is a real model; many bubbles only
+/// say `default`, so fall back to the model configured on their composer.
+fn usage_composer_models(connection: &Connection, table: &str) -> HashMap<String, String> {
+    let sql = format!("SELECT key, value FROM {table} WHERE key LIKE 'composerData:%'");
+    let Ok(mut statement) = connection.prepare(&sql) else {
+        return HashMap::new();
+    };
+    let Ok(rows) = statement.query_map([], |row| {
+        Ok((row.get::<_, SqlValue>(0)?, row.get::<_, SqlValue>(1)?))
+    }) else {
+        return HashMap::new();
+    };
+    let mut models = HashMap::new();
+    for row in rows.flatten() {
+        let Some(composer) = json_blob(&row.1) else {
+            continue;
+        };
+        let id = composer["composerId"]
+            .as_str()
+            .map(str::to_owned)
+            .or_else(|| key_suffix(&row.0));
+        let model = composer["modelConfig"]["modelName"]
+            .as_str()
+            .and_then(usable_model);
+        if let (Some(id), Some(model)) = (id, model) {
+            models.insert(id, model.to_owned());
+        }
+    }
+    models
+}
+
+fn usable_model(name: &str) -> Option<&str> {
+    let name = name.trim();
+    (!name.is_empty()
+        && !name.eq_ignore_ascii_case("default")
+        && !name.eq_ignore_ascii_case("auto"))
+    .then_some(name)
 }
 
 #[cfg(test)]

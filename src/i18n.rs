@@ -765,7 +765,7 @@ pub fn text(key: &str) -> &'static str {
 /// The token table's labels, kept out of the `text_for` match: eight short
 /// labels across fourteen languages would double an already long table, and
 /// they are only ever read together.
-pub const USAGE_KEYS: [&str; 9] = [
+pub const USAGE_KEYS: [&str; 11] = [
     "show_usage",
     "usage_input",
     "usage_hit",
@@ -775,6 +775,8 @@ pub const USAGE_KEYS: [&str; 9] = [
     "usage_day",
     "usage_week",
     "usage_month",
+    "usage_cost_note",
+    "usage_cost_note_unavailable",
 ];
 
 fn text_for(locale: &str, key: &str) -> &'static str {
@@ -2175,6 +2177,8 @@ fn usage_label_for(locale: &str, key: &str) -> &'static str {
         ("en", "usage_day") => "Today",
         ("en", "usage_week") => "This week",
         ("en", "usage_month") => "This month",
+        ("en", "usage_cost_note") => "Cost: local records or ≈ models.dev public-price estimate · {date}",
+        ("en", "usage_cost_note_unavailable") => "Cost: local records only; models.dev price catalog unavailable",
         ("zh-Hant", "show_usage") => "Token 用量",
         ("zh-Hant", "usage_input") => "輸入",
         ("zh-Hant", "usage_hit") => "命中",
@@ -2184,6 +2188,8 @@ fn usage_label_for(locale: &str, key: &str) -> &'static str {
         ("zh-Hant", "usage_day") => "當日",
         ("zh-Hant", "usage_week") => "當週",
         ("zh-Hant", "usage_month") => "當月",
+        ("zh-Hant", "usage_cost_note") => "費用：本機記錄，或 ≈ models.dev 公開價估算 · {date}",
+        ("zh-Hant", "usage_cost_note_unavailable") => "費用：僅本機記錄；models.dev 公開價目尚未取得",
         ("ja", "show_usage") => "トークン使用量",
         ("ja", "usage_input") => "入力",
         ("ja", "usage_hit") => "ヒット",
@@ -2193,6 +2199,8 @@ fn usage_label_for(locale: &str, key: &str) -> &'static str {
         ("ja", "usage_day") => "今日",
         ("ja", "usage_week") => "今週",
         ("ja", "usage_month") => "今月",
+        ("ja", "usage_cost_note") => "費用：ローカル記録、または ≈ models.dev 公開価格による概算 · {date}",
+        ("ja", "usage_cost_note_unavailable") => "費用：ローカル記録のみ。models.dev の公開価格は未取得",
         ("ko", "show_usage") => "토큰 사용량",
         ("ko", "usage_input") => "입력",
         ("ko", "usage_hit") => "적중",
@@ -2202,6 +2210,8 @@ fn usage_label_for(locale: &str, key: &str) -> &'static str {
         ("ko", "usage_day") => "오늘",
         ("ko", "usage_week") => "이번 주",
         ("ko", "usage_month") => "이번 달",
+        ("ko", "usage_cost_note") => "비용: 로컬 기록 또는 ≈ models.dev 공개 가격 추정 · {date}",
+        ("ko", "usage_cost_note_unavailable") => "비용: 로컬 기록만 표시; models.dev 공개 가격 미수집",
         ("id", "show_usage") => "Penggunaan token",
         ("id", "usage_input") => "Input",
         ("id", "usage_hit") => "Hit",
@@ -2211,6 +2221,8 @@ fn usage_label_for(locale: &str, key: &str) -> &'static str {
         ("id", "usage_day") => "Hari ini",
         ("id", "usage_week") => "Minggu ini",
         ("id", "usage_month") => "Bulan ini",
+        ("id", "usage_cost_note") => "Biaya: catatan lokal atau ≈ perkiraan harga publik models.dev · {date}",
+        ("id", "usage_cost_note_unavailable") => "Biaya: hanya catatan lokal; katalog harga models.dev belum tersedia",
         ("ms", "show_usage") => "Penggunaan token",
         ("ms", "usage_input") => "Input",
         ("ms", "usage_hit") => "Hit",
@@ -2220,6 +2232,8 @@ fn usage_label_for(locale: &str, key: &str) -> &'static str {
         ("ms", "usage_day") => "Hari ini",
         ("ms", "usage_week") => "Minggu ini",
         ("ms", "usage_month") => "Bulan ini",
+        ("ms", "usage_cost_note") => "Kos: rekod tempatan atau ≈ anggaran harga awam models.dev · {date}",
+        ("ms", "usage_cost_note_unavailable") => "Kos: rekod tempatan sahaja; katalog harga models.dev belum tersedia",
         ("vi", "show_usage") => "Mức dùng token",
         ("vi", "usage_input") => "Đầu vào",
         ("vi", "usage_hit") => "Trúng",
@@ -2229,6 +2243,8 @@ fn usage_label_for(locale: &str, key: &str) -> &'static str {
         ("vi", "usage_day") => "Hôm nay",
         ("vi", "usage_week") => "Tuần này",
         ("vi", "usage_month") => "Tháng này",
+        ("vi", "usage_cost_note") => "Chi phí: bản ghi cục bộ hoặc ≈ ước tính theo giá công khai models.dev · {date}",
+        ("vi", "usage_cost_note_unavailable") => "Chi phí: chỉ bản ghi cục bộ; chưa có danh mục giá models.dev",
         ("es", "show_usage") => "Uso de tokens",
         ("es", "usage_input") => "Entrada",
         ("es", "usage_hit") => "Acierto",
@@ -2238,6 +2254,8 @@ fn usage_label_for(locale: &str, key: &str) -> &'static str {
         ("es", "usage_day") => "Hoy",
         ("es", "usage_week") => "Esta semana",
         ("es", "usage_month") => "Este mes",
+        ("es", "usage_cost_note") => "Coste: registro local o ≈ estimación con precios públicos de models.dev · {date}",
+        ("es", "usage_cost_note_unavailable") => "Coste: solo registros locales; catálogo de precios de models.dev no disponible",
         ("fr", "show_usage") => "Utilisation des tokens",
         ("fr", "usage_input") => "Entrée",
         ("fr", "usage_hit") => "Cache",
@@ -2247,6 +2265,8 @@ fn usage_label_for(locale: &str, key: &str) -> &'static str {
         ("fr", "usage_day") => "Aujourd'hui",
         ("fr", "usage_week") => "Cette semaine",
         ("fr", "usage_month") => "Ce mois-ci",
+        ("fr", "usage_cost_note") => "Coût : enregistrement local ou ≈ estimation via les tarifs publics de models.dev · {date}",
+        ("fr", "usage_cost_note_unavailable") => "Coût : enregistrements locaux uniquement ; catalogue de prix models.dev indisponible",
         ("it", "show_usage") => "Uso dei token",
         ("it", "usage_input") => "Ingresso",
         ("it", "usage_hit") => "Cache",
@@ -2256,6 +2276,8 @@ fn usage_label_for(locale: &str, key: &str) -> &'static str {
         ("it", "usage_day") => "Oggi",
         ("it", "usage_week") => "Questa settimana",
         ("it", "usage_month") => "Questo mese",
+        ("it", "usage_cost_note") => "Costo: registrazione locale o ≈ stima dai prezzi pubblici di models.dev · {date}",
+        ("it", "usage_cost_note_unavailable") => "Costo: solo registrazioni locali; catalogo prezzi models.dev non disponibile",
         ("de", "show_usage") => "Token-Nutzung",
         ("de", "usage_input") => "Eingabe",
         ("de", "usage_hit") => "Treffer",
@@ -2265,6 +2287,8 @@ fn usage_label_for(locale: &str, key: &str) -> &'static str {
         ("de", "usage_day") => "Heute",
         ("de", "usage_week") => "Diese Woche",
         ("de", "usage_month") => "Dieser Monat",
+        ("de", "usage_cost_note") => "Kosten: lokale Aufzeichnung oder ≈ Schätzung aus öffentlichen models.dev-Preisen · {date}",
+        ("de", "usage_cost_note_unavailable") => "Kosten: nur lokale Aufzeichnungen; models.dev-Preiskatalog nicht verfügbar",
         ("ru", "show_usage") => "Расход токенов",
         ("ru", "usage_input") => "Вход",
         ("ru", "usage_hit") => "Кэш",
@@ -2274,6 +2298,8 @@ fn usage_label_for(locale: &str, key: &str) -> &'static str {
         ("ru", "usage_day") => "Сегодня",
         ("ru", "usage_week") => "Эта неделя",
         ("ru", "usage_month") => "Этот месяц",
+        ("ru", "usage_cost_note") => "Стоимость: локальная запись или ≈ оценка по публичным ценам models.dev · {date}",
+        ("ru", "usage_cost_note_unavailable") => "Стоимость: только локальные записи; каталог цен models.dev недоступен",
         ("tr", "show_usage") => "Token kullanımı",
         ("tr", "usage_input") => "Girdi",
         ("tr", "usage_hit") => "İsabet",
@@ -2283,6 +2309,8 @@ fn usage_label_for(locale: &str, key: &str) -> &'static str {
         ("tr", "usage_day") => "Bugün",
         ("tr", "usage_week") => "Bu hafta",
         ("tr", "usage_month") => "Bu ay",
+        ("tr", "usage_cost_note") => "Maliyet: yerel kayıt veya ≈ models.dev açık fiyatlarından tahmin · {date}",
+        ("tr", "usage_cost_note_unavailable") => "Maliyet: yalnızca yerel kayıtlar; models.dev fiyat kataloğu kullanılamıyor",
         (_, "show_usage") => "Token 用量",
         (_, "usage_input") => "输入",
         (_, "usage_hit") => "命中",
@@ -2292,10 +2320,11 @@ fn usage_label_for(locale: &str, key: &str) -> &'static str {
         (_, "usage_day") => "当日",
         (_, "usage_week") => "当周",
         (_, "usage_month") => "当月",
+        (_, "usage_cost_note") => "费用：本地记录，或 ≈ models.dev 公开价估算 · {date}",
+        (_, "usage_cost_note_unavailable") => "费用：仅本地记录；models.dev 公开价目尚未获取",
         _ => "周期",
     }
 }
-
 /// The xdg-utils row, kept out of the `text_for` match for the same reason as
 /// [`USAGE_KEYS`]: fourteen languages of full sentences would bury the rows
 /// above, and these strings are only read together.
@@ -2536,7 +2565,7 @@ mod tests {
         "deepseek",
     ];
 
-    const TEXT_KEYS: [&str; 117] = [
+    const TEXT_KEYS: [&str; 119] = [
         "install_xdg_utils",
         "uninstall_xdg_utils",
         "xdg_install_prompt",
@@ -2654,6 +2683,8 @@ mod tests {
         "usage_day",
         "usage_week",
         "usage_month",
+        "usage_cost_note",
+        "usage_cost_note_unavailable",
     ];
 
     #[test]

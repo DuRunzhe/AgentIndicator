@@ -275,6 +275,7 @@ pub(crate) struct UsageRecord {
     pub at: i64,
     pub input: u64,
     pub input_cached: u64,
+    pub input_cache_write: u64,
     pub output: u64,
     pub cost: Option<f64>,
 }
@@ -338,7 +339,8 @@ pub(crate) fn turn_usage_records(path: &Path) -> Vec<UsageRecord> {
         let record = UsageRecord {
             at,
             input,
-            input_cached: cached_read.saturating_add(cache_creation),
+            input_cached: cached_read,
+            input_cache_write: cache_creation,
             output,
             cost,
         };
@@ -835,7 +837,8 @@ mod tests {
         let records = turn_usage_records(&path);
         assert_eq!(records.len(), 2, "the re-emitted turn is counted once");
         assert_eq!(records[0].input, 120);
-        assert_eq!(records[0].input_cached, 52);
+        assert_eq!(records[0].input_cached, 50);
+        assert_eq!(records[0].input_cache_write, 2);
         assert_eq!(records[0].output, 12);
         assert_eq!(records[0].cost, Some(0.15));
         assert_eq!(records[0].at, 1_781_868_672_000);
