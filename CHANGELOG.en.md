@@ -8,6 +8,12 @@ This file is generated from the commit history by
 [git-cliff](https://git-cliff.org). Do not edit it by hand.
 The Chinese edition is [CHANGELOG.md](CHANGELOG.md).
 
+## [0.2.50-alpha.3] - 2026-12-16
+
+### Added
+
+- Estimate missing token costs from the models.dev price list
+
 ## [0.2.49] - 2026-12-16
 
 ### Fixed
