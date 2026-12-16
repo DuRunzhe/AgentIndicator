@@ -8,6 +8,12 @@ This file is generated from the commit history by
 [git-cliff](https://git-cliff.org). Do not edit it by hand.
 The Chinese edition is [CHANGELOG.md](CHANGELOG.md).
 
+## [0.2.49] - 2026-12-16
+
+### Fixed
+
+- Keep macOS process scans off the DNS resolver path
+
 ## [0.2.48-alpha.2] - 2026-12-03
 
 ### Fixed
