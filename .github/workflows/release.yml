@@ -91,8 +91,23 @@ jobs:
     name: publish npm package
     needs: [build, macos-notarize]
     runs-on: ubuntu-latest
+    # Trusted Publishing: npm exchanges this job's GitHub OIDC identity for a
+    # short-lived publish token, so there is no NPM_TOKEN to rotate. The
+    # package's trusted-publisher settings on npmjs.com must permit `npm
+    # publish` for this repository and workflow filename.
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+      - name: Ensure npm supports Trusted Publishing
+        run: |
+          npm install --global npm@latest
+          npm --version
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
@@ -126,15 +141,8 @@ jobs:
           chmod +x bin/*/agent-status-indicator 2>/dev/null || true
           ls -R bin
       - name: Publish to npm
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           set -euo pipefail
-          if [[ -z "${NODE_AUTH_TOKEN:-}" ]]; then
-            echo "::error::NPM_TOKEN is not configured, so $GITHUB_REF_NAME cannot be published to npm."
-            exit 1
-          fi
-          printf '//registry.npmjs.org/:_authToken=%s\n' "$NODE_AUTH_TOKEN" > ~/.npmrc
           mkdir -p dist
           npm pack --pack-destination dist
           VERSION="${GITHUB_REF_NAME#v}"
