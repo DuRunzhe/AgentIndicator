@@ -83,10 +83,9 @@ jobs:
           prerelease: ${{ contains(github.ref_name, '-alpha') || contains(github.ref_name, '-beta') || contains(github.ref_name, '-rc') }}
 
   # Assemble one cross-platform npm tarball from every build and publish it.
-  # Needs an NPM_TOKEN secret (automation token with bypass-2FA; see
-  # npmjs.com -> Access Tokens). A missing token fails the job: skipping the
-  # publish step silently would leave the tag published on GitHub but absent
-  # from npm, and report the release as green.
+  # npm authenticates this job through Trusted Publishing (OIDC); the package's
+  # trusted-publisher settings on npmjs.com must allow `npm publish` for this
+  # repository and workflow filename. No NPM_TOKEN secret is read.
   publish-npm:
     name: publish npm package
     needs: [build, macos-notarize]

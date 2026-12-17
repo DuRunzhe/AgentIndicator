@@ -447,3 +447,5 @@ Sign + notarize + staple (requires configured notarytool credentials):
 ```bash
 ASI_SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" ASI_TEAM_ID="TEAMID" ASI_NOTARY_PROFILE="AC_API_KEY" bash scripts/notarize-macos-app.sh
 ```
+
+npm publishing uses GitHub Actions Trusted Publishing (OIDC) and no longer reads `NPM_TOKEN`. The package settings on npmjs.com (Settings → Trusted Publisher) must allow the `release.yml` workflow of GitHub repository `DuRunzhe/AgentIndicator` to run `npm publish`; the `repository.url` in `package.json` must point at this repository, and the publish job obtains a short-lived credential through `id-token: write`.

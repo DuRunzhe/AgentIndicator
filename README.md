@@ -472,3 +472,5 @@ ASI_SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" bash scripts/pa
 ```bash
 ASI_SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" ASI_TEAM_ID="TEAMID" ASI_NOTARY_PROFILE="AC_API_KEY" bash scripts/notarize-macos-app.sh
 ```
+
+npm 发布使用 GitHub Actions 的 Trusted Publishing（OIDC），不再读取 `NPM_TOKEN`。npmjs.com 的包设置（Settings → Trusted Publisher）需授权 GitHub 仓库 `DuRunzhe/AgentIndicator` 的 `release.yml` workflow 执行 `npm publish`；`package.json` 的 `repository.url` 必须指向本仓库，发布 job 通过 `id-token: write` 获取短期凭据。
