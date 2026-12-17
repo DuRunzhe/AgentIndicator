@@ -6,6 +6,12 @@
 本文件由 [git-cliff](https://git-cliff.org) 依据提交历史自动生成，请勿手工编辑。
 英文版见 [CHANGELOG.en.md](CHANGELOG.en.md)。
 
+## [0.2.50-alpha.4] - 2026-12-17
+
+### 文档
+
+- Document npm Trusted Publishing setup
+
 ## [0.2.50-alpha.3] - 2026-12-16
 
 ### 新增
