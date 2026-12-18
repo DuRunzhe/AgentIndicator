@@ -50,7 +50,7 @@ use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 use tray_icon::{
     menu::{
@@ -253,8 +253,11 @@ fn main() -> Result<()> {
             // language has to be applied before anything is formatted.
             i18n::set_locale(&Config::load().locale);
             // The menu rows exactly as the tray would show them: the selector's
-            // title followed by its three choices.
-            println!("{}", usage_period_title_text(snapshot.period));
+            // title followed by its choices.
+            println!(
+                "{}",
+                usage_period_title_text(snapshot.period, SystemTime::now())
+            );
             for line in usage_period_lines(snapshot.period) {
                 println!("{line}");
             }
@@ -375,8 +378,6 @@ struct App {
     pending_notification_test: bool,
     /// Recomputes the token table in the background; the menu only reads it.
     usage: usage::Worker,
-    /// Which spinner frame the period row shows while a scan is running.
-    loading_frame: usize,
     config: Config,
     menu: Option<MenuView>,
     #[cfg(target_os = "macos")]
@@ -401,6 +402,73 @@ enum WorkerCommand {
     Restart,
     ConversationWindow(Option<Duration>),
     DeepSeekDesktopWindow(Option<Duration>),
+}
+
+/// Whether a tray mouse event is a likely precursor to viewing the menu.
+///
+/// There is no portable menu-open callback in `tray-icon`: macOS opens the
+/// menu on mouse-down, Windows opens it after mouse-up, and Linux AppIndicator
+/// does not report tray clicks at all. Hovering the icon precedes a click on
+/// macOS/Windows, so it is the earliest demand signal; a normal click still
+/// wakes the worker on the remaining platforms that report it. A menu selection
+/// is caught separately as a last-resort demand signal.
+fn tray_event_wants_usage(event: &tray_icon::TrayIconEvent) -> bool {
+    use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
+
+    match event {
+        TrayIconEvent::Enter { .. } => true,
+        TrayIconEvent::Click {
+            button,
+            button_state,
+            ..
+        } => {
+            let opens_menu = if cfg!(target_os = "macos") {
+                MouseButtonState::Down
+            } else {
+                MouseButtonState::Up
+            };
+            *button_state == opens_menu && matches!(button, MouseButton::Left | MouseButton::Right)
+        }
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tray_demand_tests {
+    use super::*;
+    use tray_icon::{MouseButton, MouseButtonState, Rect, TrayIconEvent, TrayIconId};
+
+    fn click(button: MouseButton, button_state: MouseButtonState) -> TrayIconEvent {
+        TrayIconEvent::Click {
+            id: TrayIconId::new("test"),
+            position: tray_icon::dpi::PhysicalPosition::new(0.0, 0.0),
+            rect: Rect::default(),
+            button,
+            button_state,
+        }
+    }
+
+    #[test]
+    fn tray_events_wake_usage_only_for_events_that_precede_opening_the_menu() {
+        assert!(tray_event_wants_usage(&TrayIconEvent::Enter {
+            id: TrayIconId::new("test"),
+            position: tray_icon::dpi::PhysicalPosition::new(0.0, 0.0),
+            rect: Rect::default(),
+        }));
+        let down = click(MouseButton::Left, MouseButtonState::Down);
+        let up = click(MouseButton::Left, MouseButtonState::Up);
+        if cfg!(target_os = "macos") {
+            assert!(tray_event_wants_usage(&down));
+            assert!(!tray_event_wants_usage(&up));
+        } else {
+            assert!(!tray_event_wants_usage(&down));
+            assert!(tray_event_wants_usage(&up));
+        }
+        assert!(!tray_event_wants_usage(&click(
+            MouseButton::Middle,
+            MouseButtonState::Up
+        )));
+    }
 }
 
 enum ActionResult {
@@ -446,12 +514,12 @@ struct MenuView {
     /// The resource and usage table: a header row and one row per metric. Empty
     /// when both display options are off.
     table: Vec<IconMenuItem>,
-    /// The day/week/month selector above the token table. It is a submenu like
-    /// Settings: hovering opens the three choices, and its own title echoes the
+    /// The period selector above the token table. It is a submenu like
+    /// Settings: hovering opens the five choices, and its own title echoes the
     /// selected period. Absent when the table is off.
     usage_period: Option<Submenu>,
-    /// The three rows inside [`Self::usage_period`], so their marks can follow
-    /// the selection and the spinner.
+    /// The five rows inside [`Self::usage_period`], so their marks can follow
+    /// the selection.
     usage_period_rows: Vec<MenuItem>,
 
     notifications: IconMenuItem,
@@ -555,9 +623,25 @@ impl App {
         // No permission prompt here. Launching the tray is not a request to jump
         // to a conversation, so the ask belongs to the two clicks that are:
         // turning the switch on, and pressing the row that leads to the pane.
-        let usage = usage::Worker::spawn(config.usage_period(), move || {
+        let usage = usage::Worker::spawn(config.usage_period(), config.show_usage, move || {
             let _ = usage_proxy.send_event(UserEvent::Usage);
         });
+        // The tray menu has no cross-platform "will open" callback. The mouse
+        // entering the icon and the click that opens the menu are the earliest
+        // reliable signs of intent, so they wake the worker directly on the
+        // thread that receives the event instead of waiting for a timer.
+        let tray_usage = usage.clone();
+        tray_icon::TrayIconEvent::set_event_handler(Some(move |event| {
+            if tray_event_wants_usage(&event) {
+                tray_usage.request_refresh();
+            }
+        }));
+        // Linux's libappindicator backend sends no tray click or hover events.
+        // Load the table once at startup so opening the menu there is not an
+        // empty "no data" screen; later updates still come from menu
+        // selections (period, Refresh, toggles) rather than a background timer.
+        #[cfg(target_os = "linux")]
+        usage.request_refresh();
         let (action_tx, action_rx) = unbounded();
         let (notification_action_tx, notification_action_rx) = unbounded();
         let (notification_permission_tx, notification_permission_rx) = unbounded();
@@ -578,7 +662,6 @@ impl App {
             notification_permission_rx,
             pending_notification_test: false,
             usage,
-            loading_frame: 0,
             config,
             menu: None,
             #[cfg(target_os = "macos")]
@@ -601,7 +684,9 @@ impl App {
             return;
         };
         if let Some(anchor) = menu.table.first() {
-            let rows = usage_table(&self.current, &self.usage.snapshot(), &self.config);
+            let snapshot = self.usage.snapshot();
+            let stale = self.usage.is_loading() && snapshot.has_data;
+            let rows = usage_table_with_state(&self.current, &snapshot, &self.config, stale);
             macos_menu_symbols::apply_table(&menu.menu, anchor.id(), &rows);
         }
         // The row text takes the colour of its lamp, darkened on a light menu.
@@ -612,11 +697,12 @@ impl App {
             .collect();
         macos_menu_symbols::apply_row_colors(&menu.menu, &colors);
     }
-    /// Text of the three period rows, in menu order.
+    /// Text of the five period rows, in menu order. The date range lives on
+    /// the top-level submenu title instead, so it stays visible while the
+    /// submenu is closed. macOS gets the text without the radio mark because
+    /// its rows carry a check-mark symbol instead.
     fn usage_period_texts(&self) -> Vec<String> {
         let selected = self.config.usage_period();
-        // On macOS the check mark is the menu row's SF Symbol, the same one the
-        // other switches use; elsewhere the row has to spell the mark out.
         usage::Period::ALL
             .iter()
             .map(|period| {
@@ -627,41 +713,16 @@ impl App {
                 }
                 #[cfg(not(target_os = "macos"))]
                 {
-                    usage_period_row(*period, *period == selected, None)
+                    usage_period_row(*period, *period == selected)
                 }
             })
             .collect()
     }
 
-    /// The submenu's own title: the period it echoes, or the spinner while a
-    /// scan runs.
+    /// The submenu's own title: the period it echoes. Loading is shown quietly
+    /// in the footer instead of replacing this label with an animated spinner.
     fn usage_period_title(&self) -> String {
-        let period = self.config.usage_period();
-        match self.usage.is_loading() {
-            true => usage_period_loading_title(period, self.loading_frame),
-            false => usage_period_title_text(period),
-        }
-    }
-
-    /// Advance the spinner frame and repaint the period row in place. The menu
-    /// stays untouched otherwise, so this is a single `set_text` per frame.
-    fn step_usage_spinner(&mut self) {
-        if !self.usage.is_loading() {
-            self.loading_frame = 0;
-            return;
-        }
-        self.loading_frame = self.loading_frame.wrapping_add(1);
-        let title = self.usage_period_title();
-        let texts = self.usage_period_texts();
-        let Some(menu) = &self.menu else {
-            return;
-        };
-        if let Some(period) = &menu.usage_period {
-            period.set_text(title);
-        }
-        for (item, text) in menu.usage_period_rows.iter().zip(texts) {
-            item.set_text(text);
-        }
+        usage_period_title_text(self.config.usage_period(), SystemTime::now())
     }
 
     fn rebuild(&mut self) {
@@ -712,10 +773,16 @@ impl App {
             }
             if !menu.table.is_empty() {
                 let snapshot = self.usage.snapshot();
-                let rows = usage_table(&self.current, &snapshot, &self.config);
+                let loading = self.usage.is_loading();
+                let rows = usage_table_with_state(
+                    &self.current,
+                    &snapshot,
+                    &self.config,
+                    loading && snapshot.has_data,
+                );
                 let mut lines = table_lines(&rows);
                 if self.config.show_usage {
-                    lines.push(cost_note(&snapshot));
+                    lines.push(usage_footer(&snapshot, loading));
                 }
                 for (item, text) in menu.table.iter().zip(lines) {
                     item.set_text(text);
@@ -801,7 +868,7 @@ impl App {
             let item = IconMenuItem::new(i18n::text("no_agents"), false, idle_menu_icon(), None);
             let _ = menu.append(&item);
         }
-        // One table below the sessions: the day/week/month switch (when the
+        // One table below the sessions: the period switch (when the
         // token table is on), then a header row and one row per metric. Every
         // row carries a blank image so its text starts on the same column as
         // the session rows above it.
@@ -809,7 +876,13 @@ impl App {
         let mut usage_period_items = Vec::new();
         let mut usage_period_menu = None;
         let snapshot = self.usage.snapshot();
-        let table = usage_table(&self.current, &snapshot, &self.config);
+        let loading = self.usage.is_loading();
+        let table = usage_table_with_state(
+            &self.current,
+            &snapshot,
+            &self.config,
+            loading && snapshot.has_data,
+        );
         if table.len() > 1 {
             let _ = menu.append(&PredefinedMenuItem::separator());
             if self.config.show_usage {
@@ -834,7 +907,8 @@ impl App {
                 table_rows.push(item);
             }
             if self.config.show_usage {
-                let item = IconMenuItem::new(cost_note(&snapshot), false, blank.clone(), None);
+                let item =
+                    IconMenuItem::new(usage_footer(&snapshot, loading), false, blank.clone(), None);
                 let _ = menu.append(&item);
                 table_rows.push(item);
             }
@@ -1246,7 +1320,9 @@ impl ApplicationHandler<UserEvent> for App {
             self.action_busy = false;
             self.rebuild();
         }
+        let mut menu_interacted = false;
         while let Ok(event) = MenuEvent::receiver().try_recv() {
+            menu_interacted = true;
             let id = event.id.0.as_str();
             if id == "quit" {
                 event_loop.exit();
@@ -1392,6 +1468,7 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             } else if id == "refresh" {
                 let _ = self.refresh_tx.try_send(WorkerCommand::Refresh);
+                self.usage.request_refresh();
             } else if id == "restart_detector" {
                 let _ = self.refresh_tx.try_send(WorkerCommand::Restart);
             } else if let Some(key) = id.strip_prefix("usage_period:") {
@@ -1409,6 +1486,12 @@ impl ApplicationHandler<UserEvent> for App {
             } else if let Some(key) = id.strip_prefix("display:") {
                 toggle_config(&mut self.config, key);
                 self.config.save();
+                if key == "usage" {
+                    self.usage.set_enabled(self.config.show_usage);
+                    if self.config.show_usage {
+                        self.usage.request_refresh();
+                    }
+                }
                 self.menu = None;
                 self.rebuild();
             } else if let Some(key) = id.strip_prefix("conversation_window:") {
@@ -1459,14 +1542,14 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
         }
+        if menu_interacted {
+            // On Linux a tray click does not reach us, but selecting an item
+            // does: treat that as the demand signal for the next opening.
+            self.usage.request_refresh();
+        }
         self.update_tray_status(false);
-        self.step_usage_spinner();
         let interval = if self.about.is_some() || self.update_rx.is_some() {
             80
-        } else if self.usage.is_loading() {
-            // Four frames per turn of the spinner; the scan itself is cached and
-            // usually lands well inside one revolution.
-            70
         } else {
             250
         };
@@ -1905,6 +1988,10 @@ pub(crate) enum CellStyle {
 pub(crate) struct Cell {
     pub(crate) text: String,
     pub(crate) style: CellStyle,
+    /// These figures are the previous snapshot, kept on screen while a fresh
+    /// scan runs. They stay readable but must not look as current as the live
+    /// resource rows.
+    pub(crate) stale: bool,
 }
 
 impl Cell {
@@ -1912,6 +1999,7 @@ impl Cell {
         Self {
             text: text.into(),
             style,
+            stale: false,
         }
     }
 
@@ -1923,7 +2011,11 @@ impl Cell {
         } else {
             style
         };
-        Self { text, style }
+        Self {
+            text,
+            style,
+            stale: false,
+        }
     }
 }
 
@@ -1938,6 +2030,19 @@ pub(crate) fn usage_table(
     instances: &[AgentInstance],
     snapshot: &usage::UsageSnapshot,
     config: &Config,
+) -> Vec<Vec<Cell>> {
+    usage_table_with_state(instances, snapshot, config, false)
+}
+
+/// [`usage_table`] with the on-demand loading state. While a fresh scan runs,
+/// the previous token figures are still shown in their old cells, but every
+/// token/cost row is marked stale so a reader can tell it apart from the live
+/// CPU and memory rows above it. CPU and memory keep their normal style.
+pub(crate) fn usage_table_with_state(
+    instances: &[AgentInstance],
+    snapshot: &usage::UsageSnapshot,
+    config: &Config,
+    stale: bool,
 ) -> Vec<Vec<Cell>> {
     let mut rows: Vec<Vec<Cell>> = Vec::new();
     let mut header = vec![
@@ -1985,6 +2090,7 @@ pub(crate) fn usage_table(
     }
 
     if config.show_usage {
+        let usage_start = rows.len();
         let total = snapshot.has_data.then_some(&snapshot.total);
         // Cursor records no cache split, so its tokens cannot say anything
         // about the hit share: shown as `--` in its cell and kept out of the
@@ -2036,6 +2142,13 @@ pub(crate) fn usage_table(
         rows.push(hit);
         rows.push(output);
         rows.push(cost);
+        if stale {
+            for row in &mut rows[usage_start..] {
+                for cell in row {
+                    cell.stale = true;
+                }
+            }
+        }
     }
 
     rows
@@ -2117,36 +2230,61 @@ pub(crate) fn cost_note(snapshot: &usage::UsageSnapshot) -> String {
         None => i18n::text("usage_cost_note_unavailable").to_owned(),
     };
     // A converted figure is an estimate of a different kind, so the row says
-    // which currency it is in and when the rate was published.
-    if let Some(converted) = currency::rate_note() {
+    // which currency it is in and when the rate was published. Before any
+    // usage has loaded there is no figure to convert, so this neither reads
+    // the saved rate table nor adds a meaningless conversion note.
+    if snapshot.has_data {
+        if let Some(converted) = currency::rate_note() {
+            note.push_str(" · ");
+            note.push_str(&converted);
+        }
+    }
+    note
+}
+
+/// The footer while a scan is in flight. The loading statement sits with the
+/// cost note instead of in the period title, so it stays a quiet status line
+/// and does not compete with the period selector.
+pub(crate) fn usage_footer(snapshot: &usage::UsageSnapshot, loading: bool) -> String {
+    let mut note = cost_note(snapshot);
+    if loading {
         note.push_str(" · ");
-        note.push_str(&converted);
+        note.push_str(i18n::text(if snapshot.has_data {
+            "usage_refreshing_stale"
+        } else {
+            "usage_loading"
+        }));
     }
     note
 }
 
 /// Plain text rows for the CLI and for platforms whose menus cannot be
-/// coloured: the cells keep their order and the styling is dropped.
+/// coloured: the cells keep their order and the styling is dropped. Those
+/// menus have no secondary text colour to dim stale figures with, so their
+/// token rows carry a quiet trailing ellipsis in the label column instead.
 pub(crate) fn table_lines(rows: &[Vec<Cell>]) -> Vec<String> {
     let plain: Vec<Vec<String>> = rows
         .iter()
-        .map(|row| row.iter().map(|cell| cell.text.clone()).collect())
+        .map(|row| {
+            row.iter()
+                .enumerate()
+                .map(|(index, cell)| {
+                    let mut text = cell.text.clone();
+                    if !cfg!(target_os = "macos") && index == 0 && cell.stale {
+                        text.push_str(" …");
+                    }
+                    text
+                })
+                .collect()
+        })
         .collect();
     table_text(&plain)
 }
 
-/// The frames of the load spinner. ASCII only, because the menu font is
-/// proportional and the 14 supported languages all render these four glyphs.
-pub(crate) const USAGE_SPINNER: [&str; 4] = ["|", "/", "-", "\\"];
-
 /// Text of one period row: a radio-style mark and the period name. The selected
-/// row carries a filled circle, or the spinner while a scan runs.
-fn usage_period_row(candidate: usage::Period, selected: bool, spinner: Option<usize>) -> String {
-    let mark = match spinner {
-        Some(frame) if selected => USAGE_SPINNER[frame % USAGE_SPINNER.len()],
-        _ if selected => "●",
-        _ => "○",
-    };
+/// row carries a filled circle and the others an empty one.
+fn usage_period_row(candidate: usage::Period, selected: bool) -> String {
+    let mark = if selected { "●" } else { "○" };
     format!("{mark} {}", candidate.label())
 }
 
@@ -2256,27 +2394,46 @@ fn run_accessibility_ask(ask: AccessibilityAsk) -> bool {
     }
 }
 
-/// The submenu title at rest: the period it echoes.
-pub(crate) fn usage_period_title_text(period: usage::Period) -> String {
-    format!("{} ▾", period.label())
+/// The top-level submenu title: the current period and, pinned on its right,
+/// the concrete local date range. It stays visible while the submenu is closed.
+pub(crate) fn usage_period_title_text(period: usage::Period, now: SystemTime) -> String {
+    let range = usage_period_range_text(period, now);
+    if range.is_empty() {
+        format!("{} ▾", period.label())
+    } else {
+        format!("{}  {range} ▾", period.label())
+    }
 }
 
-/// The submenu title while a scan runs, with the spinner frame in front of the
-/// period name.
-pub(crate) fn usage_period_loading_title(period: usage::Period, frame: usize) -> String {
-    format!(
-        "{} {} ▾",
-        USAGE_SPINNER[frame % USAGE_SPINNER.len()],
-        period.label()
-    )
+/// Local date of a millisecond timestamp. Uses the offset at that instant, so
+/// a range spanning a DST change still names each local calendar day.
+fn usage_local_date(ms: i64) -> Option<time::Date> {
+    let moment =
+        time::OffsetDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000).ok()?;
+    let offset = time::UtcOffset::local_offset_at(moment).ok()?;
+    Some(moment.to_offset(offset).date())
 }
 
-/// The three period rows as the menu shows them, with a filled circle on the
+/// The concrete local date range of a period, e.g. `2026-12-14 – 2026-12-18`
+/// or a single date for the one-day periods.
+pub(crate) fn usage_period_range_text(period: usage::Period, now: SystemTime) -> String {
+    let (start, end) = usage::window_bounds(period, now);
+    let (Some(start), Some(end)) = (usage_local_date(start), usage_local_date(end)) else {
+        return String::new();
+    };
+    if start == end {
+        start.to_string()
+    } else {
+        format!("{start} – {end}")
+    }
+}
+
+/// The five period rows as the CLI shows them, with a filled circle on the
 /// selected one.
 fn usage_period_lines(period: usage::Period) -> Vec<String> {
     usage::Period::ALL
         .iter()
-        .map(|candidate| usage_period_row(*candidate, *candidate == period, None))
+        .map(|candidate| usage_period_row(*candidate, *candidate == period))
         .collect()
 }
 
@@ -3762,20 +3919,93 @@ mod usage_table_tests {
     }
 
     #[test]
-    fn the_loading_label_keeps_the_period_and_cycles_the_spinner() {
+    fn stale_token_rows_keep_their_values_but_gain_a_quiet_stale_marker() {
+        let config = table_config(true, true, true);
+        let fresh = usage_table(&[], &fill(), &config);
+        let stale = usage_table_with_state(&[], &fill(), &config, true);
+        assert_eq!(fresh.len(), stale.len());
+        for (fresh_row, stale_row) in fresh.iter().zip(&stale) {
+            assert_eq!(fresh_row.len(), stale_row.len());
+            for (fresh_cell, stale_cell) in fresh_row.iter().zip(stale_row) {
+                assert_eq!(fresh_cell.text, stale_cell.text);
+                assert_eq!(fresh_cell.style, stale_cell.style);
+                assert!(!fresh_cell.stale);
+            }
+        }
+        // Only the token block is marked: CPU and memory are live values.
+        for row in &stale[..3] {
+            assert!(row.iter().all(|cell| !cell.stale));
+        }
+        assert_eq!(
+            stale.len(),
+            7,
+            "header, CPU, memory, input, hit, output, cost"
+        );
+        for row in &stale[3..] {
+            assert!(row.iter().all(|cell| cell.stale));
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn stale_token_rows_carry_an_ellipsis_on_text_only_menus() {
+        let rows = usage_table_with_state(&[], &fill(), &table_config(false, false, true), true);
+        let lines = table_lines(&rows);
+        assert!(!lines[0].contains('…'), "the header is not stale");
+        for line in &lines[1..] {
+            assert!(line.contains(" …"), "{line}");
+        }
+    }
+
+    #[test]
+    fn loading_is_a_quiet_footer_and_leaves_the_period_selector_alone() {
+        let now = SystemTime::now();
         for period in usage::Period::ALL {
-            let first = usage_period_row(period, true, Some(0));
-            assert!(first.contains(period.label()), "{first}");
-            // The frames wrap, so an ever-increasing counter keeps spinning.
             assert_eq!(
-                usage_period_row(period, true, Some(1)),
-                usage_period_row(period, true, Some(1 + USAGE_SPINNER.len()))
+                usage_period_title_text(period, now),
+                format!(
+                    "{}  {} ▾",
+                    period.label(),
+                    usage_period_range_text(period, now)
+                )
             );
-            assert_ne!(
-                usage_period_row(period, true, Some(0)),
-                usage_period_row(period, true, Some(1))
+            assert_eq!(
+                usage_period_row(period, true),
+                format!("● {}", period.label())
             );
         }
+        let snapshot = fill();
+        let fresh = usage_footer(&snapshot, false);
+        let loading = usage_footer(&snapshot, true);
+        assert_eq!(fresh, cost_note(&snapshot));
+        assert!(loading.starts_with(&fresh));
+        assert!(loading.ends_with(i18n::text("usage_refreshing_stale")));
+
+        let empty = UsageSnapshot::empty(usage::Period::Day);
+        assert!(usage_footer(&empty, true).ends_with(i18n::text("usage_loading")));
+    }
+
+    #[test]
+    fn period_title_shows_the_current_options_concrete_date_range() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_millis(1_792_150_800_000);
+        for period in usage::Period::ALL {
+            let range = usage_period_range_text(period, now);
+            assert!(!range.is_empty());
+            assert_eq!(
+                usage_period_title_text(period, now),
+                format!("{}  {range} ▾", period.label())
+            );
+            assert_eq!(
+                usage_period_row(period, true),
+                format!("● {}", period.label())
+            );
+        }
+        assert!(!usage_period_range_text(usage::Period::Day, now).contains(" – "));
+        assert!(usage_period_range_text(usage::Period::LastSevenDays, now).contains(" – "));
+        assert_ne!(
+            usage_period_range_text(usage::Period::Day, now),
+            usage_period_range_text(usage::Period::Yesterday, now)
+        );
     }
 
     #[test]

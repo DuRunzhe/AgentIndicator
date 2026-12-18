@@ -46,7 +46,7 @@ pub struct Config {
     /// Whether a session row carries its memory figure, and whether the table
     /// gets its memory row.
     pub show_memory: bool,
-    /// The token rows of the merged table, and the day/week/month switch above
+    /// The token rows of the merged table, and the period switch above
     /// it.
     pub show_usage: bool,
     /// Which [`crate::usage::Period`] the token table covers.

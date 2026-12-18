@@ -77,21 +77,22 @@ agent-status-indicator --diagnose-usage --render --usage-period month
 ```
 
 1. 打印的表格应与菜单里的表格逐字一致：表头上方是 `周期: ● 当日 ○ 当周 ○ 当月`，随后是 `输入/命中`、`输出`、`费用` 表头、八行 Agent（Claude、Codex、OpenCode、DeepSeek、Pi、Gemini、Grok、Cursor）与一行总计，最后是费用来源与价目日期说明。
-2. 打开菜单，确认表格位于会话列表下方、设置入口上方，列之间对齐；点击周期行应在“日 → 周 → 月 → 日”之间循环，箭头所指项随之改变，表格数字按新维度重算（≤10 秒内，通常 1 秒内）。
+2. 打开菜单，确认表格位于会话列表下方、设置入口上方，列之间对齐；周期子菜单应有五项：`当日`、`昨日`、`最近七天`、`当周`、`当月`，一级菜单中的周期标题在当前选项右侧固定显示其本地日期区间（例如 `最近七天  2026-12-12 – 2026-12-18`），子菜单项只显示名称和选中标记；逐项选择，箭头所指项随之改变，表格数字按新维度重算（立即触发，通常 1 秒内）。
 3. 与各 Agent 自带统计对数：
    - Claude Code：在会话里运行 `/status`（或 `/cost`）对比本次会话的 input/output token；本表的 `输入` 为 `input_tokens + cache_creation + cache_read`。
    - Codex：rollout 里最后一条 `token_count` 的 `total_token_usage` 与本表同一会话的累计一致（本表按事件差值累计，不是把多条累计值相加）。
    - Pi：对比 `/stats` 或 `~/.pi/agent/sessions` 里 assistant 消息的 `usage` 之和；`费用` 应为各条 `usage.cost.total` 之和。
    - OpenCode：`sqlite3 ~/.local/share/opencode/opencode.db "select sum(cost) from session"` 与本月/本周数字量级一致。
-   - DeepSeek Harness：按所选周期与事件时间戳加总 `~/.dsh/sessions/*/session-*/session.v4.jsonl.zstd` 里每条 `assistant/message` 的 `data.usage`（`输入` = `inputTokens` 未缓存部分 + `cacheReadTokens` + `cacheWriteTokens`，`输出` = `outputTokens`）；日志或 `zstd` 不可用时才回退投影缓存 `rows.tokenUsage.val.totals`（按“会话最后活跃”归属）。
+   - DeepSeek Harness：按所选周期与事件时间戳加总 `~/.dsh/sessions/*/session-*/session.v4.jsonl.zstd` 里每条 `assistant/message` 的 `data.usage`（`输入` = `inputTokens` 未缓存部分 + `cacheReadTokens` + `cacheWriteTokens`，`输出` = `outputTokens`）；日志按完整 zstd 帧增量读取，只解压新增帧（已消费压缩偏移 + 文件身份/锚点 + 已计 `seq`），截断或改写则从头重读；没有事件日志时才回退投影缓存 `rows.tokenUsage.val.totals`（按“会话最后活跃”归属）。
    - Gemini CLI：`~/.gemini/tmp/<项目>/chats/session-*.json[l]` 各 `gemini` 消息的 `tokens` 之和；本表 `输入` 为 `input + tool`，`命中` 为 `cached` 占比，`输出` 为 `output + thoughts`。
    - Grok CLI：`~/.grok/sessions/<编码项目>/<会话>/updates.jsonl` 中每个 `turn_completed.usage`（同一 `prompt_id` 只取最后一条）的 `inputTokens`/`outputTokens`；`费用` 为 `costUsdTicks / 1e10` 之和（`命中` 只计 `cachedReadTokens`，`cacheCreationTokens` 另计）。
    - Cursor 编辑器：`state.vscdb` 的 `bubbleId:*` 每条 `tokenCount` 之和；本表 `输入` 为 `inputTokens`，`输出` 为 `outputTokens`，没有缓存/费用字段；模型名取气泡的 `modelInfo.modelName`，为 `default` 或缺失时回退到所属 composer 的 `modelConfig.modelName`。
    - Cursor CLI：`store.db` 不记录 token，因此 CLI 不贡献该列；CPU/内存仍在汇总中。
-4. 费用来源：表格下方应显示 `费用：本地记录，或 ≈ models.dev 公开价估算 · <日期>`（尚未取得价目表时为“仅本地记录…”；首次运行先启动托盘并等待一轮刷新）；金额前的 `≈` 表示含估算，没有 `≈` 的是本地记录的 `cost`。价目表每日从 models.dev 刷新一次，缓存在系统缓存目录的 `agent-status-indicator/models-dev-prices.json`；模型或价格匹配不到的部分不猜，整格保持 `--`。可对照 `~/.claude/projects/...` 里记录的 `message.model`、四条 token 字段与 models.dev 的单价手算一个 `≈` 值。币种跟随菜单语言：切到简体中文应为 `¥`、日文 `¥`（无小数）、德文 `1,23 €`；汇率表缓存在 `agent-status-indicator/fx-rates.json`，删掉它并断网后整格应回落到 `US$`（英文 `$`），且表下方不再出现换算说明。
-5. 用空闲机器观察 1 分钟：`ps -o pid,%cpu -p "$(pgrep -x agent-status-indicator)"`，空闲 CPU 应仍不高于 0.5%（稳态一轮重算约 2 ms，仅 stat 未变化的文件）。
-6. 在“设置 → 显示配置”关闭「Token 用量」：整块表格、费用来源行与周期行应立即消失，重启后保持关闭。
-7. 运行一个 Agent 若干轮后等待 10 秒：对应行数字应增长；把系统时间改到次日再观察，日视图应从零重新累计，周/月视图仍包含前一天的数据。
+4. 费用来源：表格下方应显示 `费用：本地记录，或 ≈ models.dev 公开价估算 · <日期>`（尚未取得价目表时为“仅本地记录…”；首次运行需打开一次菜单触发加载）；金额前的 `≈` 表示含估算，没有 `≈` 的是本地记录的 `cost`。价目表每日从 models.dev 刷新一次，缓存在系统缓存目录的 `agent-status-indicator/models-dev-prices.json`；模型或价格匹配不到的部分不猜，整格保持 `--`。可对照 `~/.claude/projects/...` 里记录的 `message.model`、四条 token 字段与 models.dev 的单价手算一个 `≈` 值。币种跟随菜单语言：切到简体中文应为 `¥`、日文 `¥`（无小数）、德文 `1,23 €`；汇率表缓存在 `agent-status-indicator/fx-rates.json`，删掉它并断网后整格应回落到 `US$`（英文 `$`），且表下方不再出现换算说明。
+5. 用空闲机器、保持菜单关闭观察 1 分钟：`ps -o pid,%cpu -p "$(pgrep -x agent-status-indicator)"`，空闲 CPU 应仍不高于 0.5%。在能收到托盘悬停/点击事件的平台上，启动后打开菜单前不应进行用量扫描或读取价目表；菜单关闭后不应周期性重算（Linux AppIndicator 仅启动时加载一次）。打开菜单（或悬停托盘图标）时才触发一次后台重算；切换周期应立即重算；关闭「Token 用量」后不再刷新。让 DeepSeek Harness 持续写入一个较大的会话并打开菜单：只应解压新增的 zstd 帧，CPU 不应因整份日志被反复解压而升高。
+6. 加载状态：已有一次用量数据后悬停/打开菜单触发扫描时，周期标题保持不动；费用说明行末尾出现“正在更新用量… 当前为上次结果”。Token 与费用四行仍显示旧数字，但整块变为次级文字色（非 macOS 菜单在首列带“…”）；CPU/内存行保持正常样式。扫描结束后提示消失、字色/标记恢复。首次加载显示“正在加载用量…”，空值仍为 `--`。
+7. 在“设置 → 显示配置”关闭「Token 用量」：整块表格、费用来源行与周期行应立即消失，重启后保持关闭。
+8. 运行一个 Agent 若干轮后再打开菜单（或打开状态下切换周期/选择「刷新」）：对应行数字应增长；把系统时间改到次日后再打开菜单，日视图应从零重新累计，周/月视图仍包含前一天的数据。
 
 ## DeepSeek Harness 桌面端验收
 

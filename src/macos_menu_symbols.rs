@@ -24,6 +24,7 @@ use objc2_foundation::{
     NSRange, NSString,
 };
 use std::collections::HashMap;
+use std::time::SystemTime;
 use tray_icon::menu::{ContextMenu, Menu, MenuId};
 
 /// Draw table rows with fixed tab stops so every column lines up. Cells travel as
@@ -122,18 +123,19 @@ pub fn apply_table(menu: &Menu, anchor: &MenuId, rows: &[Vec<Cell>]) {
             }
             let length = cell.text.encode_utf16().count();
             let range = NSRange::new(location, length);
-            match cell.style {
-                CellStyle::Muted => unsafe {
+            if cell.stale || cell.style == CellStyle::Muted {
+                unsafe {
                     attributed.addAttribute_value_range(
                         NSForegroundColorAttributeName,
                         &muted,
                         range,
                     );
-                },
-                CellStyle::Total => unsafe {
+                }
+            }
+            if cell.style == CellStyle::Total {
+                unsafe {
                     attributed.addAttribute_value_range(NSFontAttributeName, &bold, range);
-                },
-                CellStyle::Value => {}
+                }
             }
             location += length;
         }
@@ -247,6 +249,7 @@ struct SettingsSignature {
     show_usage: bool,
     show_stopped_agents: bool,
     locale: String,
+    usage_period_title: String,
     conversation_window: String,
     deepseek_desktop_window: String,
     deepseek_session_jump: bool,
@@ -324,6 +327,10 @@ impl SettingsSignature {
             show_usage: config.show_usage,
             show_stopped_agents: config.show_stopped_agents,
             locale: config.locale.clone(),
+            usage_period_title: crate::usage_period_title_text(
+                config.usage_period(),
+                SystemTime::now(),
+            ),
             conversation_window: config.conversation_window.clone(),
             deepseek_desktop_window: config.deepseek_desktop_window.clone(),
             deepseek_session_jump: config.deepseek_session_jump,
@@ -622,35 +629,17 @@ fn menu_symbols(config: &Config) -> HashMap<SymbolTarget, SymbolKey> {
         None,
     );
     // The period selector is a submenu; a calendar marks it as the date-range
-    // control and hints that it opens more than one choice. The title carries a
-    // spinner while a scan runs, so every frame is registered too.
+    // control and hints that it opens more than one choice. The title stays
+    // the same while a scan runs (loading is a quiet footer line), so its
+    // symbol is registered once.
     let period = config.usage_period();
-    add(
-        &mut symbols,
-        "",
-        crate::usage_period_title_text(period),
-        "calendar",
-        None,
-    );
-    // The selector is a submenu, so its rows are owned by the title that is
-    // currently on screen; every spinner frame is registered as an owner too,
-    // because the title carries the spinner while a scan runs.
-    let mut titles = vec![crate::usage_period_title_text(period)];
-    for frame in 0..crate::USAGE_SPINNER.len() {
-        add(
-            &mut symbols,
-            "",
-            crate::usage_period_loading_title(period, frame),
-            "calendar",
-            None,
-        );
-        titles.push(crate::usage_period_loading_title(period, frame));
-    }
-    for title in titles {
-        for candidate in crate::usage::Period::ALL {
-            let (name, color) = toggle_symbol(config.usage_period() == candidate);
-            add(&mut symbols, &title, candidate.label().into(), name, color);
-        }
+    let now = SystemTime::now();
+    let title = crate::usage_period_title_text(period, now);
+    add(&mut symbols, "", title.clone(), "calendar", None);
+    // The selector is a submenu, so its rows are owned by the title on screen.
+    for candidate in crate::usage::Period::ALL {
+        let (name, color) = toggle_symbol(config.usage_period() == candidate);
+        add(&mut symbols, &title, candidate.label().into(), name, color);
     }
 
     symbols

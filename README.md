@@ -264,7 +264,7 @@ agent-status-indicator --check-update
 - `--check-update`：向 GitHub 查询最新版本并打印结果，不启动托盘。
 - 单击托盘图标展开菜单：每行以统一格式 `Kind (项目) · 标题` 显示会话（Claude、Codex、ChatGPT、OpenCode、DeepSeek Harness、Pi、Gemini、Grok、Cursor 均如此，标题缺失时只保留 `Kind (项目)`），并按“等待确认 → 等待回复 → 进行中 → 就绪”排序，附带模型、上下文、时长与 CPU/内存占用（`· CPU 12.5% · 内存 300M`，每个数值都带标签，不会被读成下方的 Token 计数）；点击存活实例可跳回对应终端、浏览器会话或把 DeepSeek Harness 桌面端窗口带到前台。每行行首是状态灯：等待确认为琥珀色圆环加中心点，等待回复为更醒目的橙色圆环加中心点，进行中为蓝色圆环加中心点，就绪为绿色实心圆加对勾，已停止为灰色实心圆，异常为红色实心圆加感叹号；行文本与该灯同色，浅色菜单下加深、深色菜单下提亮，两种外观都保持在 4.5:1 以上。等待回复的文字比常规加深色再亮一档，确保它比就绪的绿色更先被看到。菜单栏图标复用同一套灯，忙碌时只有中心点按两秒一拍呼吸，尺寸与颜色不变；会话列表为空时显示的是一枚空心灰环。
 - 系统通知默认关闭，可在“设置”中开启，并调整等待确认、等待回复、任务完成及自动确认模式下的通知；“任务完成”是「进行中」切换到「就绪」那一刻的一次性通知，不参与 0/60/180 秒的等待提醒。
-- 会话列表下方是**资源与用量表**：每行一个指标（`CPU`、`内存`、`输入`、`命中`、`输出`、`费用`），列从左到右依次是行名、**总计**、以及 Claude / Codex / OpenCode / DeepSeek / Pi / Gemini / Grok / Cursor 各一列。总计紧跟行名，先读到汇总；表头与 `--` 占位用更淡的灰色，总计列加粗并使用等宽数字，数字逐位对齐。资源行（CPU、内存）是该 Agent **整棵进程树**的实时值（macOS 从已有的 `ps` 采样读取 `pcpu`/`rss`，Windows/Linux 复用已刷新的 `sysinfo` 快照），用量行（输入、命中、输出、费用）来自所选周期的会话记录，表头上方一行 `当日 / 当周 / 当月 ▾` 切换周期。`命中` 是输入中缓存命中的比例，一个百分比而不是把两个数塞进一格。宿主的多个会话（ChatGPT、Cursor 编辑器与 DeepSeek Harness 桌面端）按进程去重，不会重复累加，Codex 与 ChatGPT 合并为「Codex」一列；这类宿主行以及各 DeepSeek 会话行的 CPU 与内存只出现在汇总里。未运行的 Agent 仍占一列并显示 `--`，因此列数不会随会话变化而跳动。CPU、内存与 Token 用量各自有独立的显示开关，关掉某一行后其余行共用同一套列宽。首次启动（或配置里还没有这两个键）时 CPU 与内存默认关闭，表格只显示 Token 用量行；一个开关管同一个数字的两处出现——关掉「CPU 占用」后表格里的 CPU 行和会话行尾部的 CPU 数值一起消失，关掉「内存占用」同理。同一个数字在两处出现，但两处的文字不会混：会话行尾部是 `· CPU 12.5% · 内存 300M`，带标签，不会被读成下方的 Token 计数。
+- 会话列表下方是**资源与用量表**：每行一个指标（`CPU`、`内存`、`输入`、`命中`、`输出`、`费用`），列从左到右依次是行名、**总计**、以及 Claude / Codex / OpenCode / DeepSeek / Pi / Gemini / Grok / Cursor 各一列。总计紧跟行名，先读到汇总；表头与 `--` 占位用更淡的灰色，总计列加粗并使用等宽数字，数字逐位对齐。资源行（CPU、内存）是该 Agent **整棵进程树**的实时值（macOS 从已有的 `ps` 采样读取 `pcpu`/`rss`，Windows/Linux 复用已刷新的 `sysinfo` 快照），用量行（输入、命中、输出、费用）来自所选周期的会话记录，表头上方一行 `当日 / 昨日 / 最近七天 / 当周 / 当月 ▾` 切换周期（一级菜单中的周期标题在当前选项右侧固定显示本地日期区间，如 `最近七天  2026-12-12 – 2026-12-18`）。`命中` 是输入中缓存命中的比例，一个百分比而不是把两个数塞进一格。宿主的多个会话（ChatGPT、Cursor 编辑器与 DeepSeek Harness 桌面端）按进程去重，不会重复累加，Codex 与 ChatGPT 合并为「Codex」一列；这类宿主行以及各 DeepSeek 会话行的 CPU 与内存只出现在汇总里。未运行的 Agent 仍占一列并显示 `--`，因此列数不会随会话变化而跳动。CPU、内存与 Token 用量各自有独立的显示开关，关掉某一行后其余行共用同一套列宽。首次启动（或配置里还没有这两个键）时 CPU 与内存默认关闭，表格只显示 Token 用量行；一个开关管同一个数字的两处出现——关掉「CPU 占用」后表格里的 CPU 行和会话行尾部的 CPU 数值一起消失，关掉「内存占用」同理。同一个数字在两处出现，但两处的文字不会混：会话行尾部是 `· CPU 12.5% · 内存 300M`，带标签，不会被读成下方的 Token 计数。
 - “设置”提供九项显示选项（时长、模型、上下文占比/已用/总量、CPU、内存、Token 用量、已停止 Agent）、语言、开机自启、DeepSeek 浏览器标签页复用，以及 DeepSeek Harness 分组（会话显示范围子菜单、**会话级跳转**开关；未授权且开关打开时再加一行可点击的授权入口，授权后自动消失）。CPU 与内存按会话的**整棵进程树**汇总（macOS 从已有的 `ps` 采样读取 `pcpu`/`rss`，Windows/Linux 复用已刷新的 `sysinfo` 快照），无额外进程拉起；ChatGPT、Cursor 编辑器与 DeepSeek Harness 桌面端这类**一个进程承载多个会话**的宿主行，其数值为宿主级、无法拆分到单个会话；DeepSeek 的各个会话条目以及这类宿主行都不再显示 CPU 与内存，数值只在汇总中出现。会话显示范围按来源**分成两组独立配置**：「ChatGPT / Cursor 会话显示范围」与「DeepSeek Harness → 会话显示范围」，各自支持 15 分钟、1 小时、12 小时、24 小时（默认）或全部；进行中、等待确认/回复或异常的会话始终保留。二者分别持久化、分别作用，改变其中一组不影响另一组。
 - 点击“设置”中的 Claude 上下文采集菜单项可安装或卸载采集器。安装会配置 Claude 的 `statusLine`，保留并转发原有命令；卸载会还原原配置。
 - “关于”面板带系统标题栏，自上而下依次是图标、名称、版本、一句话产品介绍、更新按钮、“更新到 Alpha 版”链接、「项目主页 / 问题反馈 / 版本发布」三个链接、版权，最底部是居中的“关闭”按钮。面板每次打开都会检查 GitHub 最新版本，有新版本时按钮变为“更新到 x.y.z”，点击后显示进度并在下载完成后自动安装、重启。Alpha 链接把检查切到 alpha 通道（含预发布版本），没有快捷键，不会抢正式版更新按钮的位置。四行链接同样使用系统链接色、不带下划线，间距与按钮统一落在 4px 网格上。
@@ -357,7 +357,7 @@ Cursor 编辑器侧走另一条路径：读取 `globalStorage/state.vscdb` 里�
 
 ### Token 用量表
 
-托盘在会话列表下方展示一张资源与用量表：表头上方一行 `当日 / 当周 / 当月 ▾` 切换周期，行是 `CPU`、`内存`、`输入`、`命中`、`输出`、`费用`，列是行名、**总计**和 Claude / Codex / OpenCode / DeepSeek / Pi / Gemini / Grok / Cursor。用量数字都由每 10 秒一轮的重算从各 Agent 自己的会话记录推导，**不额外写入任何用量账本**（只缓存一份 models.dev 公开价目表，见下）；进程内只缓存"已解析文件的按本地日分桶结果"，以 mtime + 文件长度失效，稳态一轮约 2 ms（DeepSeek 正在写入的会话每轮重新解压一遍日志，通常几十毫秒）。
+托盘在会话列表下方展示一张资源与用量表：表头上方一行 `当日 / 昨日 / 最近七天 / 当周 / 当月 ▾` 切换周期（一级菜单中的周期标题在当前选项右侧固定显示本地日期区间，如 `最近七天  2026-12-12 – 2026-12-18`），行是 `CPU`、`内存`、`输入`、`命中`、`输出`、`费用`，列是行名、**总计**和 Claude / Codex / OpenCode / DeepSeek / Pi / Gemini / Grok / Cursor。用量表**按需加载**：只有托盘图标的悬停或点击（打开菜单的意图）、切换周期、重新开启「Token 用量」或选择「刷新」时才重算；菜单关闭后不后台轮询，启动时也不加载用量数字和价目表，价格表与汇率的刷新只在一次实际重算之后触发。（Linux 的 AppIndicator 没有托盘悬停/点击事件，启动时加载一次初始快照，之后由菜单操作触发更新。）用量数字仍从各 Agent 自己的会话记录推导，**不额外写入任何用量账本**（只缓存一份 models.dev 公开价目表，见下）；进程内只缓存"已解析文件的按本地日分桶结果"，以 mtime + 文件长度失效（DeepSeek 事件日志另外记住已消费的压缩偏移，只解压新增的 zstd 帧），稳态一轮约 2 ms。扫描进行中不在周期标题上放转动字符：表格下方说明行显示一条弱提示“正在加载用量…”（有旧快照时为“正在更新用量… 当前为上次结果”）；Token 与费用行仍保留旧数值，但整块降为次级文字色（非 macOS 菜单在首列加“…”），CPU/内存行保持正常样式。
 
 | Agent | 数据来源 | 周期归属 |
 |---|---|---|
@@ -365,7 +365,7 @@ Cursor 编辑器侧走另一条路径：读取 `globalStorage/state.vscdb` 里�
 | Claude Code | transcript 每条 assistant 的 `usage`（按 `message.id` 去重） | 记录时间戳 |
 | Pi | session JSONL 每条 assistant 的 `usage` / `cost`（按 `responseId` 去重） | 记录时间戳 |
 | OpenCode | `opencode.db` 的 `message` 表一条聚合 SQL（含真实 `cost`） | `time_created` |
-| DeepSeek Harness | 事件日志 `~/.dsh/sessions/*/session-*/session.v4.jsonl.zstd` 的每条 `assistant/message.usage`（模型取 `data.message.source.model`）；日志或 `zstd` 不可用时回退投影缓存 `rows.tokenUsage.totals` | 事件时间戳 |
+| DeepSeek Harness | 事件日志 `~/.dsh/sessions/*/session-*/session.v4.jsonl.zstd` 的每条 `assistant/message.usage`（模型取 `data.message.source.model`），按完整 zstd 帧增量读取：记住已消费的压缩偏移、文件身份/前 8 字节锚点与已计 `seq`，只解压新增帧，截断或改写则从头重读；没有事件日志时回退投影缓存 `rows.tokenUsage.totals` | 事件时间戳 |
 | Gemini CLI | session JSON 的每条 `gemini` 消息：`input` + `tool` 计输入，`cached` 为其中的缓存读，`output` + `thoughts` 计输出（`model` 用于费用估算） | 记录时间戳 |
 | Grok CLI | `updates.jsonl` 的 `turn_completed.usage`（按 `prompt_id` 去重，`costUsdTicks` 换算金额） | 事件时间戳 |
 | Cursor 编辑器 | `state.vscdb` 的 `bubbleId:*` 每条消息 `tokenCount`（input/output；无缓存与费用字段；模型取气泡或 composer 的 modelName） | 消息 `createdAt` |
@@ -385,6 +385,7 @@ Cursor 编辑器侧走另一条路径：读取 `globalStorage/state.vscdb` 里�
 | `tray-icon` + `winit` | macOS/Windows/Linux 原生托盘与事件循环 | 0 |
 | `sysinfo` | 一次刷新进程树 | 0 |
 | `serde_json` | 增量解析 JSON/JSONL | 0 |
+| `zstd` | 内置流式解压 DeepSeek 事件日志的 zstd 帧 | 0 |
 | `objc2-user-notifications` | macOS `UNUserNotificationCenter` 原生通知与点击回调 | 0 |
 | `windows` | Windows WinRT Toast 通知与前台激活回调 | 0 |
 | `notify-rust`（zbus 后端） | Linux Freedesktop D-Bus 通知与“打开会话”动作 | 0 |
@@ -402,7 +403,7 @@ Linux 运行时需桌面环境提供 AppIndicator/StatusNotifier 支持（GNOME 
 | P95 状态发现延迟 | ≤ 2.5 秒 | 当前约 2 秒轮询 |
 | 托盘菜单打开 P95 | ≤ 50 ms | UI 不等待采集与磁盘读取 |
 | 稳态磁盘写入 | 0 B/s | 状态保存在内存；仅配置与每天一次的公开价目缓存落盘 |
-| 长日志每轮读取 | 仅新增字节 | offset + inode/mtime 增量缓存 |
+| 长日志每轮读取 | 仅新增字节 | DeepSeek 事件日志按已消费压缩偏移 + 文件身份/锚点增量解码，只解压新增 zstd 帧 |
 | 桌面端会话扫描 | ≤ 3 ms | 未变化时只 stat；实测 0.03–0.10 ms，无文件变化时 0 次解析 |
 | 桌面端单会话变化 | ≤ 15 ms | 投影缓存整篇重写，单篇 2–25 KB，实测约 11 ms 解析 |
 | 安装体积 | ≤ 15 MB（压缩后） | 单个 strip + LTO 二进制 |

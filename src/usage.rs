@@ -12,10 +12,12 @@
 //! a snapshot to difference, never as a value to add up: summing cumulative
 //! records is what multiplies a session by the number of turns it wrote.
 //!
-//! A scan is repeated every [`REFRESH_INTERVAL`], so each parsed file is cached
-//! in memory and keyed by its modification time and length (see [`Scanner`]).
-//! That cache holds no history of its own — it is a parse cache over the source
-//! files, and discarding it costs one re-read, never a wrong number.
+//! A scan runs only when the menu needs the table (it is opened, the period
+//! changes, or the table is switched on), not on a timer while nobody is
+//! looking at it. Each parsed file is cached in memory and keyed by its
+//! modification time and length (see [`Scanner`]). That cache holds no history
+//! of its own — it is a parse cache over the source files, and discarding it
+//! costs one re-read, never a wrong number.
 
 use crate::model::RESOURCE_AGENTS;
 use crate::timestamps::{epoch_millis, parse_rfc3339_millis};
@@ -24,20 +26,19 @@ use serde::Serialize;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fs,
-    io::{BufRead, BufReader},
+    io::{BufRead, BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
     sync::atomic::{AtomicBool, Ordering},
-    sync::{mpsc::RecvTimeoutError, Arc, Mutex},
+    sync::{mpsc, Arc, Mutex},
     thread,
     time::{Duration, Instant, SystemTime},
 };
 use time::{Date, OffsetDateTime, Time, UtcOffset};
+use zstd::zstd_safe;
 
-/// How often the table is recomputed while the tray is running. The scan reads
-/// files only, so it is independent of the two-second status cadence: a daily or
-/// monthly total does not need to move every two seconds.
-pub const REFRESH_INTERVAL: Duration = Duration::from_secs(10);
+/// A single tray click (or the hover before it) arrives as several events.
+/// Requests this close together share the scan the first one started.
+const REQUEST_COOLDOWN: Duration = Duration::from_millis(800);
 
 /// How long a parsed file stays in the scan cache without being used.
 const CACHE_TTL: Duration = Duration::from_secs(86_400);
@@ -50,17 +51,27 @@ const CACHE_FILES: usize = 4_000;
 #[serde(rename_all = "snake_case")]
 pub enum Period {
     Day,
+    Yesterday,
+    LastSevenDays,
     Week,
     Month,
 }
 
 impl Period {
-    pub const ALL: [Period; 3] = [Period::Day, Period::Week, Period::Month];
+    pub const ALL: [Period; 5] = [
+        Period::Day,
+        Period::Yesterday,
+        Period::LastSevenDays,
+        Period::Week,
+        Period::Month,
+    ];
 
     /// The value stored in the config file.
     pub fn key(self) -> &'static str {
         match self {
             Self::Day => "day",
+            Self::Yesterday => "yesterday",
+            Self::LastSevenDays => "last7",
             Self::Week => "week",
             Self::Month => "month",
         }
@@ -69,6 +80,8 @@ impl Period {
     /// Read a stored value, falling back to the day view for an unknown key.
     pub fn from_key(key: &str) -> Self {
         match key {
+            "yesterday" => Self::Yesterday,
+            "last7" => Self::LastSevenDays,
             "week" => Self::Week,
             "month" => Self::Month,
             _ => Self::Day,
@@ -78,6 +91,8 @@ impl Period {
     pub fn label(self) -> &'static str {
         match self {
             Self::Day => crate::i18n::text("usage_day"),
+            Self::Yesterday => crate::i18n::text("usage_yesterday"),
+            Self::LastSevenDays => crate::i18n::text("usage_last7"),
             Self::Week => crate::i18n::text("usage_week"),
             Self::Month => crate::i18n::text("usage_month"),
         }
@@ -345,6 +360,19 @@ pub fn window_start(period: Period, now: SystemTime) -> i64 {
     }
 }
 
+/// Inclusive bounds of a window: first and last milliseconds it covers.
+///
+/// Every period except yesterday ends at `now`. Yesterday is a complete local
+/// calendar day, so it ends one millisecond before today's local midnight.
+pub fn window_bounds(period: Period, now: SystemTime) -> (i64, i64) {
+    let start = window_start(period, now);
+    let end = match period {
+        Period::Yesterday => window_start(Period::Day, now).saturating_sub(1),
+        _ => epoch_millis(now),
+    };
+    (start, end)
+}
+
 /// The boundary for an explicit offset. Kept free of system-timezone lookups so
 /// the tests below do not depend on the machine the suite runs on.
 fn boundary_at(period: Period, now: OffsetDateTime, offset: UtcOffset) -> i64 {
@@ -352,6 +380,21 @@ fn boundary_at(period: Period, now: OffsetDateTime, offset: UtcOffset) -> i64 {
     let mut date = local.date();
     match period {
         Period::Day => {}
+        Period::Yesterday => {
+            if let Some(previous) = date.previous_day() {
+                date = previous;
+            }
+        }
+        Period::LastSevenDays => {
+            // Seven calendar days including today, so the window starts six
+            // midnights before today's.
+            for _ in 0..6 {
+                match date.previous_day() {
+                    Some(previous) => date = previous,
+                    None => break,
+                }
+            }
+        }
         Period::Week => {
             // Weeks start on Monday, matching the calendar the menu's other
             // ranges already follow.
@@ -379,8 +422,8 @@ fn boundary_at(period: Period, now: OffsetDateTime, offset: UtcOffset) -> i64 {
 /// Every window this table offers starts at local midnight, so each file is
 /// reduced to one bucket per local day and the window is a bucket filter. A
 /// file that has not changed since the previous scan is then free — one `stat`
-/// instead of one parse — which is what keeps a 10-second refresh inside the
-/// tray's idle-CPU budget on a machine with hundreds of megabytes of logs.
+/// instead of one parse — which keeps an on-demand refresh cheap on a machine
+/// with hundreds of megabytes of logs.
 #[derive(Default)]
 pub struct Scanner {
     files: HashMap<PathBuf, CachedFile>,
@@ -392,6 +435,64 @@ struct CachedFile {
     length: u64,
     bucket: Bucket,
     used: Instant,
+    /// DeepSeek event logs are appended as complete zstd frames. Their state
+    /// remembers how far the compressed file was consumed so the next scan
+    /// decodes only the frames written since; other formats stay `None`.
+    deepseek: Option<DeepSeekLogState>,
+}
+
+/// Identity of the file an incremental offset belongs to. A replaced file can
+/// reuse the same path (and a rewritten one can keep its inode), so size and
+/// the consumed prefix both take part in deciding whether a continuation is
+/// safe.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FileIdentity {
+    device: u64,
+    file: u64,
+}
+
+#[cfg(unix)]
+fn file_identity(metadata: &fs::Metadata) -> Option<FileIdentity> {
+    use std::os::unix::fs::MetadataExt;
+    Some(FileIdentity {
+        device: metadata.dev(),
+        file: metadata.ino(),
+    })
+}
+
+#[cfg(windows)]
+fn file_identity(metadata: &fs::Metadata) -> Option<FileIdentity> {
+    use std::os::windows::fs::MetadataExt;
+    Some(FileIdentity {
+        device: u64::from(metadata.volume_serial_number()?),
+        file: metadata.file_index()?,
+    })
+}
+
+#[cfg(not(any(unix, windows)))]
+fn file_identity(_metadata: &fs::Metadata) -> Option<FileIdentity> {
+    None
+}
+
+/// Incremental parse state for one DeepSeek `session*.jsonl.zstd`.
+#[derive(Default)]
+struct DeepSeekLogState {
+    identity: Option<FileIdentity>,
+    /// Compressed bytes consumed, always ending at a complete zstd frame.
+    offset: u64,
+    /// The last few consumed compressed bytes: catches an in-place rewrite that
+    /// kept both the inode and a long-enough size.
+    anchor: Vec<u8>,
+    /// A JSONL line split across frame boundaries (or the last read ending
+    /// before the writer finished the line).
+    pending: Vec<u8>,
+    /// Every `seq` already counted, kept across incremental reads because a
+    /// later frame can replay an earlier event.
+    seen: HashSet<u64>,
+    /// Complete frames decoded since the state was last reset. A frame already
+    /// read must not appear here again on the next unchanged scan.
+    #[cfg(test)]
+    decoded_frames: u64,
 }
 
 impl Scanner {
@@ -400,8 +501,7 @@ impl Scanner {
     }
 
     pub fn scan(&mut self, roots: &Roots, period: Period, now: SystemTime) -> UsageSnapshot {
-        let start = window_start(period, now);
-        let end = epoch_millis(now);
+        let (start, end) = window_bounds(period, now);
         let mut offsets = Offsets::default();
         let start_day = offsets.day(start);
         let last_day = offsets.day(end);
@@ -518,7 +618,7 @@ impl Scanner {
     /// same way every other agent does, reading the harness's own compressed
     /// event logs. The projection cache only carries a per-conversation cumulative
     /// total and was last active at the end, so it is the fallback for an old
-    /// profile or a machine without `zstd` — not the preferred source.
+    /// profile without event logs — not the preferred source.
     fn deepseek_totals(
         &mut self,
         sessions: &Path,
@@ -538,7 +638,9 @@ impl Scanner {
     }
 
     /// `Some` when the event logs can be read at all (directory present, at
-    /// least one log, `zstd` available); `None` hands the scan to the projection.
+    /// least one log); `None` hands the scan to the projection. A log is
+    /// appended as complete zstd frames, so each scan decodes only the frames
+    /// that appeared since the previous one.
     fn deepseek_event_totals(
         &mut self,
         root: &Path,
@@ -547,7 +649,7 @@ impl Scanner {
         last_day: i32,
         offsets: &mut Offsets,
     ) -> Option<Totals> {
-        if !root.is_dir() || crate::deepseek::zstd_program().is_none() {
+        if !root.is_dir() {
             return None;
         }
         let files = deepseek_session_files(root);
@@ -560,7 +662,7 @@ impl Scanner {
                 continue;
             }
             let (records, counts, unpriced) = self
-                .bucket(Kind::DeepSeek, &file, offsets)
+                .deepseek_bucket(&file, offsets)
                 .between(start_day, last_day);
             totals.add(&Totals::from_parts(records, counts, unpriced));
         }
@@ -609,12 +711,96 @@ impl Scanner {
                     length,
                     bucket,
                     used: Instant::now(),
+                    deepseek: None,
                 },
             );
         }
         let cached = self.files.get_mut(path).expect("cached file");
         cached.used = Instant::now();
         &cached.bucket
+    }
+
+    /// The DeepSeek event log is append-only in complete zstd frames. Keep the
+    /// bucket built from the frames already seen (plus the dedupe set and an
+    /// unfinished line), then decode only the frames the file gained since the
+    /// previous scan. A replaced or rewritten file loses the anchor and is
+    /// parsed from the start instead.
+    fn deepseek_bucket(&mut self, path: &Path, offsets: &mut Offsets) -> &Bucket {
+        let observed = path.metadata().ok();
+        let observed_modified = observed.as_ref().and_then(|value| value.modified().ok());
+        let observed_length = observed.as_ref().map(|value| value.len()).unwrap_or(0);
+        let cache_hit = self.files.get(path).is_some_and(|cached| {
+            cached.deepseek.is_some()
+                && cached.length == observed_length
+                && cached.modified == observed_modified
+        });
+        if cache_hit {
+            let cached = self.files.get_mut(path).expect("cached file");
+            cached.used = Instant::now();
+            return &cached.bucket;
+        }
+
+        // Take the entry out while reading so the map is not borrowed.
+        let mut cached = self.files.remove(path).unwrap_or_else(|| CachedFile {
+            modified: observed_modified,
+            length: 0,
+            bucket: Bucket::default(),
+            used: Instant::now(),
+            deepseek: Some(DeepSeekLogState::default()),
+        });
+        let mut state = cached.deepseek.take().unwrap_or_default();
+
+        // Metadata from the opened handle belongs to the bytes that handle
+        // reads; a separate stat could race an append or a replacement.
+        let mut file = fs::File::open(path).ok();
+        let metadata = file.as_ref().and_then(|file| file.metadata().ok());
+        let modified = metadata.as_ref().and_then(|meta| meta.modified().ok());
+        let length = metadata.as_ref().map(|meta| meta.len()).unwrap_or(0);
+        let identity = metadata.as_ref().and_then(file_identity);
+
+        // A different file, a truncated file, or a changed prefix invalidates
+        // every accumulated bucket and starts the parse over.
+        let mut resume = file.is_some()
+            && identity.is_some()
+            && state.identity == identity
+            && length >= state.offset;
+        if resume {
+            let anchor = &state.anchor;
+            if !anchor.is_empty() {
+                let anchor_start = state.offset.saturating_sub(anchor.len() as u64);
+                let mut stored = vec![0u8; anchor.len()];
+                resume = file.as_mut().is_some_and(|file| {
+                    file.seek(SeekFrom::Start(anchor_start)).is_ok()
+                        && file.read_exact(&mut stored).is_ok()
+                        && stored == *anchor
+                });
+            }
+        }
+        if !resume {
+            state = DeepSeekLogState {
+                identity,
+                ..DeepSeekLogState::default()
+            };
+            cached.bucket = Bucket::default();
+        }
+
+        if let Some(file) = file.as_mut() {
+            let start = if resume { state.offset } else { 0 };
+            if file.seek(SeekFrom::Start(start)).is_ok() {
+                // Never read past the length this handle's metadata reported:
+                // bytes appended during the read are picked up next scan, with
+                // a matching cached length rather than an implicit rewind.
+                read_deepseek_frames(file, start, length, &mut state, &mut cached.bucket, offsets);
+            }
+        }
+
+        state.identity = identity;
+        cached.modified = modified;
+        cached.length = length;
+        cached.used = Instant::now();
+        cached.deepseek = Some(state);
+        self.files.insert(path.to_owned(), cached);
+        &self.files.get(path).expect("cached file").bucket
     }
 
     fn prune(&mut self) {
@@ -651,7 +837,6 @@ enum Kind {
     Gemini,
     Grok,
     CursorDesktop,
-    DeepSeek,
 }
 
 /// Records of one file, grouped by local day.
@@ -788,7 +973,6 @@ fn parse_file(kind: Kind, path: &Path, offsets: &mut Offsets) -> Bucket {
         Kind::Gemini => gemini_file(path, offsets),
         Kind::Grok => grok_file(path, offsets),
         Kind::CursorDesktop => cursor_desktop_file(path, offsets),
-        Kind::DeepSeek => deepseek_file(path, offsets),
     }
 }
 
@@ -1195,6 +1379,140 @@ fn collect_deepseek_sessions(directory: &Path, depth: usize, files: &mut Vec<Pat
     }
 }
 
+impl DeepSeekLogState {
+    /// Add newly decoded JSONL bytes. Complete lines are handled now; a tail
+    /// without its newline stays for the next frame, because a frame boundary
+    /// is not necessarily a line boundary.
+    fn feed(&mut self, bytes: &[u8], bucket: &mut Bucket, offsets: &mut Offsets) {
+        if bytes.is_empty() {
+            return;
+        }
+        // The common case is a frame ending on a line boundary: parse its
+        // complete lines straight from the decoder's buffer without copying
+        // the whole frame through `pending` first.
+        if self.pending.is_empty() {
+            let mut cursor = 0;
+            while let Some(relative) = bytes[cursor..].iter().position(|byte| *byte == b'\n') {
+                let end = cursor + relative;
+                deepseek_event_line(&bytes[cursor..end], &mut self.seen, bucket, offsets);
+                cursor = end + 1;
+            }
+            if cursor < bytes.len() {
+                self.pending.extend_from_slice(&bytes[cursor..]);
+            }
+            return;
+        }
+        self.pending.extend_from_slice(bytes);
+        let mut cursor = 0;
+        while let Some(relative) = self.pending[cursor..]
+            .iter()
+            .position(|byte| *byte == b'\n')
+        {
+            let end = cursor + relative;
+            deepseek_event_line(&self.pending[cursor..end], &mut self.seen, bucket, offsets);
+            cursor = end + 1;
+        }
+        if cursor == self.pending.len() {
+            self.pending.clear();
+        } else if cursor > 0 {
+            self.pending.drain(..cursor);
+        }
+    }
+}
+
+/// Keep the last eight consumed compressed bytes as a rewrite guard. Eight
+/// bytes are enough to catch an unrelated rewrite and small enough that
+/// remembering them costs nothing.
+fn keep_tail(tail: &mut Vec<u8>, bytes: &[u8]) {
+    const ANCHOR_BYTES: usize = 8;
+    if bytes.is_empty() {
+        return;
+    }
+    if bytes.len() >= ANCHOR_BYTES {
+        tail.clear();
+        tail.extend_from_slice(&bytes[bytes.len() - ANCHOR_BYTES..]);
+    } else {
+        tail.extend_from_slice(bytes);
+        if tail.len() > ANCHOR_BYTES {
+            let excess = tail.len() - ANCHOR_BYTES;
+            tail.drain(..excess);
+        }
+    }
+}
+
+/// Decode the complete zstd frames between `start` and `length`.
+///
+/// The zstd stream API reports a completed frame directly, so no separate
+/// frame-boundary scan is needed: input bytes are handed over in large chunks
+/// and the decoder runs continuously across all the frames as they were
+/// written. The compressed offset and anchor only move when a frame is
+/// complete. If the file ends in the middle of a frame, its decoded bytes are
+/// discarded and that frame is read again (with its continuation) next time.
+fn read_deepseek_frames(
+    file: &mut fs::File,
+    start: u64,
+    length: u64,
+    state: &mut DeepSeekLogState,
+    bucket: &mut Bucket,
+    offsets: &mut Offsets,
+) {
+    let mut context = zstd_safe::DCtx::create();
+    let mut chunk = vec![0u8; zstd_safe::DCtx::in_size()];
+    let mut frame_output: Vec<u8> = Vec::new();
+    let mut tail = state.anchor.clone();
+    let mut position = start;
+    let mut remaining = length.saturating_sub(start);
+
+    while remaining > 0 {
+        let want = remaining.min(chunk.len() as u64) as usize;
+        let count = match file.read(&mut chunk[..want]) {
+            Ok(0) | Err(_) => break,
+            Ok(count) => count,
+        };
+        remaining -= count as u64;
+        let chunk_start = position;
+        position += count as u64;
+        let mut input = zstd_safe::InBuffer::around(&chunk[..count]);
+        while input.pos() < count {
+            let before = input.pos();
+            frame_output.reserve(zstd_safe::DCtx::out_size());
+            let start_len = frame_output.len();
+            let (result, produced) = {
+                // Append at the current position instead of decoding into a
+                // side buffer and copying it back: the frame's bytes are
+                // already in the buffer `feed` will parse.
+                let mut out = zstd_safe::OutBuffer::around_pos(&mut frame_output, start_len);
+                let result = context.decompress_stream(&mut out, &mut input);
+                (result, out.pos() - start_len)
+            };
+            let step = match result {
+                Ok(step) => step,
+                Err(_) => {
+                    let _ = context.reset(zstd_safe::ResetDirective::SessionOnly);
+                    frame_output.clear();
+                    return;
+                }
+            };
+            keep_tail(&mut tail, &chunk[before..input.pos()]);
+            if step == 0 {
+                state.feed(&frame_output, bucket, offsets);
+                frame_output.clear();
+                state.offset = chunk_start + input.pos() as u64;
+                state.anchor.clear();
+                state.anchor.extend_from_slice(&tail);
+                #[cfg(test)]
+                {
+                    state.decoded_frames += 1;
+                }
+            } else if produced == 0 && input.pos() == before {
+                let _ = context.reset(zstd_safe::ResetDirective::SessionOnly);
+                frame_output.clear();
+                return;
+            }
+        }
+    }
+}
+
 /// DeepSeek Harness event log: every `assistant/message` carries the provider's
 /// usage for that step (`inputTokens` is the uncached prompt, `cacheReadTokens`
 /// and `cacheWriteTokens` sit beside it) and the event's own millisecond
@@ -1203,77 +1521,60 @@ fn collect_deepseek_sessions(directory: &Path, depth: usize, files: &mut Vec<Pat
 ///
 /// `compaction/summary` also carries a usage block, but the harness's own
 /// projection totals exclude it, so it is excluded here as well.
-fn deepseek_file(path: &Path, offsets: &mut Offsets) -> Bucket {
-    let mut bucket = Bucket::default();
-    let Some(command) = crate::deepseek::zstd_program() else {
-        return bucket;
+fn deepseek_event_line(
+    line: &[u8],
+    seen: &mut HashSet<u64>,
+    bucket: &mut Bucket,
+    offsets: &mut Offsets,
+) {
+    // Most lines are chunks and tool traffic; skipping them before the JSON
+    // parse keeps a scan to the one event type that carries usage.
+    let Ok(line) = std::str::from_utf8(line) else {
+        return;
     };
-    let Ok(mut child) = Command::new(command)
-        .arg("-dc")
-        .arg(path)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-    else {
-        return bucket;
-    };
-    let Some(stdout) = child.stdout.take() else {
-        let _ = child.wait();
-        return bucket;
-    };
-    let mut seen = HashSet::new();
-    for line in BufReader::new(stdout).lines() {
-        let Ok(line) = line else {
-            break;
-        };
-        // Most lines are chunks and tool traffic; skipping them before the JSON
-        // parse keeps a full-log pass to the two event types that carry usage.
-        if !line.contains("\"assistant/message\"") && !line.contains("\"compaction/summary\"") {
-            continue;
-        }
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) else {
-            continue;
-        };
-        if value["type"] != "assistant/message" {
-            continue;
-        }
-        if let Some(seq) = value["seq"].as_u64() {
-            if !seen.insert(seq) {
-                continue;
-            }
-        }
-        let Some(at) = value["time"].as_i64() else {
-            continue;
-        };
-        let usage = &value["data"]["usage"];
-        if !usage.is_object() {
-            continue;
-        }
-        let cached = u64_of(usage, "cacheReadTokens");
-        let cache_write = u64_of(usage, "cacheWriteTokens");
-        let input = u64_of(usage, "inputTokens")
-            .saturating_add(cache_write)
-            .saturating_add(cached);
-        let output = u64_of(usage, "outputTokens");
-        if input == 0 && output == 0 {
-            continue;
-        }
-        let model = value["data"]["message"]["source"]["model"].as_str();
-        bucket.push(
-            at,
-            TokenCounts {
-                input,
-                input_cached: cached,
-                input_cache_write: cache_write,
-                output,
-                cost: None,
-            },
-            model,
-            offsets,
-        );
+    if !line.contains("\"assistant/message\"") {
+        return;
     }
-    let _ = child.wait();
-    bucket
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+        return;
+    };
+    if value["type"] != "assistant/message" {
+        return;
+    }
+    if let Some(seq) = value["seq"].as_u64() {
+        if !seen.insert(seq) {
+            return;
+        }
+    }
+    let Some(at) = value["time"].as_i64() else {
+        return;
+    };
+    let usage = &value["data"]["usage"];
+    if !usage.is_object() {
+        return;
+    }
+    let cached = u64_of(usage, "cacheReadTokens");
+    let cache_write = u64_of(usage, "cacheWriteTokens");
+    let input = u64_of(usage, "inputTokens")
+        .saturating_add(cache_write)
+        .saturating_add(cached);
+    let output = u64_of(usage, "outputTokens");
+    if input == 0 && output == 0 {
+        return;
+    }
+    let model = value["data"]["message"]["source"]["model"].as_str();
+    bucket.push(
+        at,
+        TokenCounts {
+            input,
+            input_cached: cached,
+            input_cache_write: cache_write,
+            output,
+            cost: None,
+        },
+        model,
+        offsets,
+    );
 }
 
 /// DeepSeek Harness fallback: the session projection keeps one cumulative
@@ -1329,65 +1630,116 @@ fn deepseek(root: &Path, start: i64, end: i64) -> Totals {
     totals
 }
 
-/// A background thread that keeps one snapshot per period for the menu.
+enum UsageRequest {
+    Refresh,
+    Period(Period),
+}
+
+/// A background thread that owns one snapshot per period for the menu.
 ///
-/// The menu reads the snapshot; the thread recomputes it when the period
-/// changes and every [`REFRESH_INTERVAL`] afterwards. Because the source files
-/// are the only state, a restart costs one scan and loses nothing.
+/// It is demand-driven: nothing is scanned or priced at startup. Opening the
+/// menu (or hovering the tray icon), switching the period, turning the token
+/// table on, or choosing Refresh sends a request. Without one the thread is
+/// blocked on its channel, so a closed menu costs no usage scan, no price-cache
+/// load and no network refresh.
+#[derive(Clone)]
 pub struct Worker {
-    period: std::sync::mpsc::Sender<Period>,
+    requests: mpsc::Sender<UsageRequest>,
     snapshot: Arc<Mutex<UsageSnapshot>>,
-    /// True from a period switch (or the first scan) until the scan lands, so the
-    /// menu can show a spinner where the period name goes.
+    /// True while a demand-triggered scan runs, so the menu can show its quiet
+    /// loading footer and mark the previous token rows stale.
     loading: Arc<AtomicBool>,
+    /// The menu's token rows are the only reader. A request while they are
+    /// hidden must not load a table nobody can see.
+    enabled: Arc<AtomicBool>,
 }
 
 impl Worker {
-    pub fn spawn(period: Period, wake: impl Fn() + Send + 'static) -> Self {
-        let (sender, receiver) = std::sync::mpsc::channel();
+    pub fn spawn(period: Period, enabled: bool, wake: impl Fn() + Send + 'static) -> Self {
+        Self::spawn_inner(period, enabled, wake, Roots::system)
+    }
+
+    fn spawn_inner(
+        period: Period,
+        enabled: bool,
+        wake: impl Fn() + Send + 'static,
+        roots: impl Fn() -> Option<Roots> + Send + 'static,
+    ) -> Self {
+        let (sender, receiver) = mpsc::channel();
         let snapshot = Arc::new(Mutex::new(UsageSnapshot::empty(period)));
         let shared = Arc::clone(&snapshot);
-        // The very first scan counts as loading: an empty table is on screen
-        // until it lands.
-        let loading = Arc::new(AtomicBool::new(true));
+        let loading = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&loading);
+        let enabled = Arc::new(AtomicBool::new(enabled));
+        let thread_enabled = Arc::clone(&enabled);
         thread::spawn(move || {
             let mut scanner = Scanner::new();
-            let prices = Arc::new(crate::pricing::PriceStore::load());
+            // Neither the price catalog nor its refresh is touched until a
+            // request actually asks for a table.
+            let mut prices: Option<Arc<crate::pricing::PriceStore>> = None;
             let mut period = period;
+            let mut last_scan: Option<Instant> = None;
+
             loop {
-                let mut next = match Roots::system() {
+                let Ok(first) = receiver.recv() else {
+                    break;
+                };
+                // A click can be a hover, down and up in quick succession;
+                // coalesce the whole burst into one scan before starting.
+                let mut queued = vec![first];
+                while let Ok(request) = receiver.try_recv() {
+                    queued.push(request);
+                }
+                let mut period_changed = false;
+                for request in queued {
+                    match request {
+                        UsageRequest::Refresh => {}
+                        UsageRequest::Period(next) => {
+                            if next != period {
+                                period = next;
+                                period_changed = true;
+                            }
+                        }
+                    }
+                }
+                if !thread_enabled.load(Ordering::Relaxed) {
+                    flag.store(false, Ordering::Relaxed);
+                    continue;
+                }
+                // The next click/hover after a scan is a genuine demand; the
+                // companion event from the same gesture is not.
+                if !period_changed && last_scan.is_some_and(|at| at.elapsed() < REQUEST_COOLDOWN) {
+                    continue;
+                }
+                // Every real scan is visible as loading: the UI keeps the
+                // previous figures but marks them stale until this scan lands.
+                flag.store(true, Ordering::Relaxed);
+                wake();
+
+                let price_store =
+                    prices.get_or_insert_with(|| Arc::new(crate::pricing::PriceStore::load()));
+                let mut next = match roots() {
                     Some(roots) => scanner.scan(&roots, period, SystemTime::now()),
                     None => UsageSnapshot::empty(period),
                 };
-                crate::pricing::apply_pricing(&mut next, &prices.book());
+                crate::pricing::apply_pricing(&mut next, &price_store.book());
                 if let Ok(mut slot) = shared.lock() {
                     *slot = next;
                 }
+                last_scan = Some(Instant::now());
                 flag.store(false, Ordering::Relaxed);
                 wake();
-                prices.refresh_if_due();
+                price_store.refresh_if_due();
                 // The cost row is converted into the menu language's currency,
                 // so the rate table rides along with the price refresh.
                 crate::currency::refresh_if_due();
-                match receiver.recv_timeout(REFRESH_INTERVAL) {
-                    Ok(mut requested) => {
-                        // The switch is a single click, but coalesce a burst so
-                        // the last one wins and only one scan runs per change.
-                        while let Ok(newer) = receiver.try_recv() {
-                            requested = newer;
-                        }
-                        period = requested;
-                    }
-                    Err(RecvTimeoutError::Timeout) => {}
-                    Err(RecvTimeoutError::Disconnected) => break,
-                }
             }
         });
         Self {
-            period: sender,
+            requests: sender,
             snapshot,
             loading,
+            enabled,
         }
     }
 
@@ -1398,14 +1750,31 @@ impl Worker {
             .unwrap_or_else(|error| error.into_inner().clone())
     }
 
-    pub fn set_period(&self, period: Period) {
-        self.loading.store(true, Ordering::Relaxed);
-        let _ = self.period.send(period);
+    /// Whether a visible token table currently wants the worker. Turning it off
+    /// clears any loading state that a previous request left behind.
+    pub fn set_enabled(&self, enabled: bool) {
+        self.enabled.store(enabled, Ordering::SeqCst);
+        if !enabled {
+            self.loading.store(false, Ordering::Relaxed);
+        }
     }
 
-    /// Whether a scan that changes the window is still running. The periodic
-    /// refresh leaves this false, so the spinner only appears when the user
-    /// switches the window or the app has just started.
+    /// Ask for a scan because the menu is about to be seen. Repeated events from
+    /// the same click/hover are coalesced by the thread.
+    pub fn request_refresh(&self) {
+        if self.enabled.load(Ordering::Relaxed) {
+            let _ = self.requests.send(UsageRequest::Refresh);
+        }
+    }
+
+    pub fn set_period(&self, period: Period) {
+        self.loading.store(true, Ordering::Relaxed);
+        let _ = self.requests.send(UsageRequest::Period(period));
+    }
+
+    /// Whether an on-demand scan is still running. Each such scan sets this
+    /// true before starting, so a menu opened mid-refresh can show its previous
+    /// figures as stale instead of presenting them as current.
     pub fn is_loading(&self) -> bool {
         self.loading.load(Ordering::Relaxed)
     }
@@ -1536,6 +1905,33 @@ mod tests {
         let offset = UtcOffset::from_hms(8, 0, 0).unwrap();
         let start = boundary_at(Period::Month, now, offset);
         assert_eq!(start, 1_790_784_000_000, "2026-10-01T00:00+08:00");
+    }
+
+    #[test]
+    fn yesterday_and_last_seven_days_start_at_local_midnight() {
+        let now = utc("2026-10-17T05:30:00Z");
+        let offset = UtcOffset::from_hms(8, 0, 0).unwrap();
+        let today = boundary_at(Period::Day, now, offset);
+        assert_eq!(
+            boundary_at(Period::Yesterday, now, offset),
+            today - 86_400_000
+        );
+        assert_eq!(
+            boundary_at(Period::LastSevenDays, now, offset),
+            today - 6 * 86_400_000
+        );
+    }
+
+    #[test]
+    fn yesterday_ends_just_before_today_midnight() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_millis(1_792_150_800_000);
+        let (start, end) = window_bounds(Period::Yesterday, now);
+        assert_eq!(end, window_start(Period::Day, now) - 1);
+        assert!(start < end);
+        assert_eq!(
+            window_bounds(Period::LastSevenDays, now).1,
+            epoch_millis(now)
+        );
     }
 
     #[test]
@@ -2147,27 +2543,30 @@ mod tests {
         );
     }
 
+    fn zstd_frame(text: &str) -> Vec<u8> {
+        use std::io::Write;
+        // A streaming encoder writes a frame with no known content size, the
+        // same shape the harness appends. Tests that need a split line or a
+        // partial frame can use the bytes directly.
+        let mut encoder = zstd::stream::write::Encoder::new(Vec::new(), 0).expect("zstd encoder");
+        encoder.write_all(text.as_bytes()).expect("zstd input");
+        encoder.finish().expect("zstd output")
+    }
+
+    fn append(path: &Path, bytes: &[u8]) {
+        use std::io::Write;
+        let mut file = fs::OpenOptions::new()
+            .append(true)
+            .open(path)
+            .expect("open for append");
+        file.write_all(bytes).expect("append");
+    }
+
     fn write_zstd(path: &Path, text: &str) {
-        use std::process::{Command, Stdio};
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).expect("directories");
         }
-        let command = crate::deepseek::zstd_program().expect("zstd");
-        let mut child = Command::new(command)
-            .args(["-q", "-c"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .expect("spawn zstd");
-        child
-            .stdin
-            .take()
-            .expect("stdin")
-            .write_all(text.as_bytes())
-            .expect("write log");
-        let output = child.wait_with_output().expect("zstd output");
-        assert!(output.status.success(), "zstd failed");
-        fs::write(path, output.stdout).expect("write zstd file");
+        fs::write(path, zstd_frame(text)).expect("write zstd file");
     }
 
     fn deepseek_event(at: i64, seq: u64, input: u64, read: u64, write: u64, output: u64) -> String {
@@ -2193,9 +2592,6 @@ mod tests {
 
     #[test]
     fn deepseek_event_logs_attribute_usage_by_event_timestamp() {
-        if crate::deepseek::zstd_program().is_none() {
-            return;
-        }
         let dir = temp_dir("deepseek-events");
         let at = 1_791_000_000_000i64;
         let next_day = at + 86_400_000;
@@ -2253,6 +2649,196 @@ mod tests {
         assert_eq!(totals.records, 1);
         assert_eq!(totals.counts.input, 7);
         assert_eq!(totals.counts.output, 3);
+    }
+
+    #[test]
+    fn deepseek_reads_only_frames_appended_since_the_last_scan() {
+        let dir = temp_dir("deepseek-incremental");
+        let root = dir.join("deepseek-sessions");
+        let path = root.join("proj/session-x/session.v4.jsonl.zstd");
+        let at = 1_791_000_000_000i64;
+        let mut offsets = Offsets::fixed(0);
+        let day = offsets.day(at);
+        write_zstd(&path, &format!("{}\n", deepseek_event(at, 1, 10, 0, 0, 5)));
+        let mut scanner = Scanner::new();
+        let totals = scanner
+            .deepseek_event_totals(&root, 0, 0, day, &mut offsets)
+            .expect("event logs");
+        assert_eq!(totals.records, 1);
+        assert_eq!(
+            scanner.files[&path]
+                .deepseek
+                .as_ref()
+                .expect("state")
+                .offset,
+            fs::metadata(&path).expect("metadata").len()
+        );
+        assert_eq!(
+            scanner.files[&path]
+                .deepseek
+                .as_ref()
+                .expect("state")
+                .decoded_frames,
+            1
+        );
+
+        append(
+            &path,
+            &zstd_frame(&format!("{}\n", deepseek_event(at + 1, 2, 20, 0, 0, 7))),
+        );
+        let totals = scanner
+            .deepseek_event_totals(&root, 0, 0, day, &mut offsets)
+            .expect("event logs");
+        assert_eq!(totals.records, 2);
+        assert_eq!(totals.counts.input, 30);
+        assert_eq!(totals.counts.output, 12);
+        let state = scanner.files[&path].deepseek.as_ref().expect("state");
+        assert_eq!(state.offset, fs::metadata(&path).expect("metadata").len());
+        assert_eq!(
+            state.decoded_frames, 2,
+            "the first frame was not decoded again"
+        );
+        assert!(state.pending.is_empty());
+
+        // A later frame can replay an earlier seq: the dedupe set has to live
+        // across incremental reads. A fresh seq in the next frame still counts.
+        let mut two_frames =
+            zstd_frame(&format!("{}\n", deepseek_event(at + 2, 2, 999, 0, 0, 999)));
+        two_frames.extend_from_slice(&zstd_frame(&format!(
+            "{}\n",
+            deepseek_event(at + 2, 3, 3, 0, 0, 1)
+        )));
+        append(&path, &two_frames);
+        let totals = scanner
+            .deepseek_event_totals(&root, 0, 0, day, &mut offsets)
+            .expect("event logs");
+        assert_eq!(totals.records, 3);
+        assert_eq!(totals.counts.input, 33);
+        assert_eq!(totals.counts.output, 13);
+        assert_eq!(
+            scanner.files[&path]
+                .deepseek
+                .as_ref()
+                .expect("state")
+                .decoded_frames,
+            4
+        );
+
+        let totals = scanner
+            .deepseek_event_totals(&root, 0, 0, day, &mut offsets)
+            .expect("event logs");
+        assert_eq!(totals.records, 3, "an unchanged file reuses the bucket");
+        assert_eq!(
+            scanner.files[&path]
+                .deepseek
+                .as_ref()
+                .expect("state")
+                .decoded_frames,
+            4
+        );
+    }
+
+    #[test]
+    fn deepseek_waits_for_a_complete_frame_and_joins_lines_split_across_frames() {
+        let dir = temp_dir("deepseek-partial-frame");
+        let root = dir.join("deepseek-sessions");
+        let path = root.join("proj/session-x/session.v4.jsonl.zstd");
+        let at = 1_791_000_000_000i64;
+        let mut offsets = Offsets::fixed(0);
+        let day = offsets.day(at);
+        let line = format!("{}\n", deepseek_event(at, 1, 10, 0, 0, 5));
+        let split = line.len() / 2;
+        let first = zstd_frame(&line[..split]);
+        let second = zstd_frame(&line[split..]);
+        let third = zstd_frame(&format!("{}\n", deepseek_event(at + 1, 2, 20, 0, 0, 7)));
+        fs::create_dir_all(path.parent().expect("parent")).expect("directories");
+
+        // Half a compressed frame is not a frame: nothing is consumed or
+        // counted until the rest is written.
+        let cut = first.len() / 2;
+        fs::write(&path, &first[..cut]).expect("partial frame");
+        let mut scanner = Scanner::new();
+        let totals = scanner
+            .deepseek_event_totals(&root, 0, 0, day, &mut offsets)
+            .expect("event logs");
+        assert_eq!(totals.records, 0);
+        let state = scanner.files[&path].deepseek.as_ref().expect("state");
+        assert_eq!(state.offset, 0);
+        assert_eq!(state.decoded_frames, 0);
+        assert!(state.pending.is_empty());
+
+        append(&path, &first[cut..]);
+        let totals = scanner
+            .deepseek_event_totals(&root, 0, 0, day, &mut offsets)
+            .expect("event logs");
+        assert_eq!(totals.records, 0, "the first frame ends mid-line");
+        let state = scanner.files[&path].deepseek.as_ref().expect("state");
+        assert_eq!(state.offset, first.len() as u64);
+        assert_eq!(state.decoded_frames, 1);
+        assert!(!state.pending.is_empty());
+
+        append(&path, &second);
+        let totals = scanner
+            .deepseek_event_totals(&root, 0, 0, day, &mut offsets)
+            .expect("event logs");
+        assert_eq!(totals.records, 1);
+        assert_eq!(totals.counts.input, 10);
+        let state = scanner.files[&path].deepseek.as_ref().expect("state");
+        assert_eq!(state.offset, (first.len() + second.len()) as u64);
+        assert_eq!(state.decoded_frames, 2);
+        assert!(state.pending.is_empty());
+
+        append(&path, &third);
+        let totals = scanner
+            .deepseek_event_totals(&root, 0, 0, day, &mut offsets)
+            .expect("event logs");
+        assert_eq!(totals.records, 2);
+        assert_eq!(totals.counts.input, 30);
+    }
+
+    #[test]
+    fn deepseek_restarts_when_the_log_is_rewritten_or_truncated() {
+        let dir = temp_dir("deepseek-rewrite");
+        let root = dir.join("deepseek-sessions");
+        let path = root.join("proj/session-x/session.v4.jsonl.zstd");
+        let at = 1_791_000_000_000i64;
+        let mut offsets = Offsets::fixed(0);
+        let day = offsets.day(at);
+        write_zstd(&path, &format!("{}\n", deepseek_event(at, 1, 10, 0, 0, 5)));
+        let old_length = fs::metadata(&path).expect("metadata").len() as usize;
+        let mut scanner = Scanner::new();
+        let totals = scanner
+            .deepseek_event_totals(&root, 0, 0, day, &mut offsets)
+            .expect("event logs");
+        assert_eq!(totals.records, 1);
+
+        // Rewrite the same inode in place, long enough that the old offset
+        // still looks valid. Only remembering the consumed prefix can tell
+        // this apart from an append. Reusing seq 1 checks that dedupe starts
+        // over with the new file content.
+        let replacement_frame =
+            zstd_frame(&format!("{}\n", deepseek_event(at + 2, 1, 77, 0, 0, 9)));
+        let mut replacement = Vec::new();
+        while replacement.len() < old_length {
+            replacement.extend_from_slice(&replacement_frame);
+        }
+        assert!(replacement.len() >= old_length);
+        fs::write(&path, &replacement).expect("rewrite");
+        let totals = scanner
+            .deepseek_event_totals(&root, 0, 0, day, &mut offsets)
+            .expect("event logs");
+        assert_eq!(totals.records, 1, "the rewritten file starts over");
+        assert_eq!(totals.counts.input, 77);
+        assert_eq!(totals.counts.output, 9);
+
+        fs::write(&path, b"").expect("truncate");
+        let totals = scanner
+            .deepseek_event_totals(&root, 0, 0, day, &mut offsets)
+            .expect("event logs");
+        assert_eq!(totals.records, 0);
+        assert_eq!(totals.counts.input, 0);
+        let state = scanner.files[&path].deepseek.as_ref().expect("state");
+        assert_eq!(state.offset, 0);
     }
 
     #[test]
@@ -2320,5 +2906,69 @@ mod tests {
         // The window starts in the future: nothing on disk can be inside it.
         assert!(!touched_since(&path, i64::MAX / 2));
         assert!(touched_since(&path, 0));
+    }
+
+    fn wait_for_worker(
+        worker: &Worker,
+        wakes: &std::sync::mpsc::Receiver<()>,
+        done: impl Fn(&Worker) -> bool,
+    ) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !done(worker) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            assert!(!left.is_zero(), "worker did not finish the scan");
+            wakes.recv_timeout(left).expect("worker wake");
+        }
+    }
+
+    #[test]
+    fn worker_scans_only_on_demand_and_not_at_startup() {
+        let dir = temp_dir("worker-demand");
+        let roots = roots(&dir);
+        let now = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .expect("clock")
+            .as_millis() as i64;
+        write_zstd(
+            &roots
+                .deepseek_sessions
+                .join("proj/session-x/session.v4.jsonl.zstd"),
+            &format!("{}\n", deepseek_event(now, 1, 10, 0, 0, 5)),
+        );
+        let (wake_tx, wake_rx) = std::sync::mpsc::channel();
+        let worker = Worker::spawn_inner(
+            Period::Day,
+            true,
+            move || {
+                let _ = wake_tx.send(());
+            },
+            move || Some(roots.clone()),
+        );
+
+        // Starting the tray does not load or price a table nobody asked for.
+        assert!(!worker.is_loading());
+        assert!(!worker.snapshot().has_data);
+        assert!(
+            wake_rx.recv_timeout(Duration::from_millis(100)).is_err(),
+            "startup must not scan"
+        );
+
+        worker.request_refresh();
+        wait_for_worker(&worker, &wake_rx, |worker| {
+            worker.snapshot().has_data && !worker.is_loading()
+        });
+        assert_eq!(worker.snapshot().period, Period::Day);
+
+        // Switching the period always rescans and changes the table's window.
+        worker.set_period(Period::Week);
+        wait_for_worker(&worker, &wake_rx, |worker| {
+            worker.snapshot().period == Period::Week && !worker.is_loading()
+        });
+
+        // With the token rows hidden, tray demand must not load or update.
+        worker.set_enabled(false);
+        worker.request_refresh();
+        assert!(wake_rx.recv_timeout(Duration::from_millis(150)).is_err());
+        assert_eq!(worker.snapshot().period, Period::Week);
     }
 }
