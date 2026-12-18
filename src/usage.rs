@@ -452,8 +452,9 @@ struct FileIdentity {
 }
 
 #[cfg(unix)]
-fn file_identity(metadata: &fs::Metadata) -> Option<FileIdentity> {
+fn file_identity(file: &fs::File) -> Option<FileIdentity> {
     use std::os::unix::fs::MetadataExt;
+    let metadata = file.metadata().ok()?;
     Some(FileIdentity {
         device: metadata.dev(),
         file: metadata.ino(),
@@ -461,16 +462,29 @@ fn file_identity(metadata: &fs::Metadata) -> Option<FileIdentity> {
 }
 
 #[cfg(windows)]
-fn file_identity(metadata: &fs::Metadata) -> Option<FileIdentity> {
-    use std::os::windows::fs::MetadataExt;
+fn file_identity(file: &fs::File) -> Option<FileIdentity> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+    };
+
+    let mut information = BY_HANDLE_FILE_INFORMATION::default();
+    // The stable Windows metadata API does not expose the file index; the
+    // handle-based call is what gives an incremental reader a reliable
+    // replacement identity (volume serial + 64-bit file index).
+    unsafe {
+        GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut information).ok()?;
+    }
     Some(FileIdentity {
-        device: u64::from(metadata.volume_serial_number()?),
-        file: metadata.file_index()?,
+        device: u64::from(information.dwVolumeSerialNumber),
+        file: (u64::from(information.nFileIndexHigh) << 32)
+            | u64::from(information.nFileIndexLow),
     })
 }
 
 #[cfg(not(any(unix, windows)))]
-fn file_identity(_metadata: &fs::Metadata) -> Option<FileIdentity> {
+fn file_identity(_file: &fs::File) -> Option<FileIdentity> {
     None
 }
 
@@ -756,7 +770,7 @@ impl Scanner {
         let metadata = file.as_ref().and_then(|file| file.metadata().ok());
         let modified = metadata.as_ref().and_then(|meta| meta.modified().ok());
         let length = metadata.as_ref().map(|meta| meta.len()).unwrap_or(0);
-        let identity = metadata.as_ref().and_then(file_identity);
+        let identity = file.as_ref().and_then(file_identity);
 
         // A different file, a truncated file, or a changed prefix invalidates
         // every accumulated bucket and starts the parse over.
