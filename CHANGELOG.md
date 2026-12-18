@@ -6,12 +6,16 @@
 本文件由 [git-cliff](https://git-cliff.org) 依据提交历史自动生成，请勿手工编辑。
 英文版见 [CHANGELOG.en.md](CHANGELOG.en.md)。
 
-## [0.2.50-alpha.6] - 2026-12-18
+## [0.2.50-alpha.7] - 2026-12-18
 
 ### 新增
 
 - Convert costs to the menu language's currency and read DeepSeek usage from event logs
 - Load token usage on demand with new periods
+
+### 修复
+
+- Read Windows file identity through a stable handle API
 
 ## [0.2.50-alpha.5] - 2026-12-17
 

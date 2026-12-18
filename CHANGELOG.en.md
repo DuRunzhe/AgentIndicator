@@ -8,12 +8,16 @@ This file is generated from the commit history by
 [git-cliff](https://git-cliff.org). Do not edit it by hand.
 The Chinese edition is [CHANGELOG.md](CHANGELOG.md).
 
-## [0.2.50-alpha.6] - 2026-12-18
+## [0.2.50-alpha.7] - 2026-12-18
 
 ### Added
 
 - Convert costs to the menu language's currency and read DeepSeek usage from event logs
 - Load token usage on demand with new periods
+
+### Fixed
+
+- Read Windows file identity through a stable handle API
 
 ## [0.2.50-alpha.5] - 2026-12-17
 
