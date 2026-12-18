@@ -357,7 +357,7 @@ Cursor 编辑器侧走另一条路径：读取 `globalStorage/state.vscdb` 里�
 
 ### Token 用量表
 
-托盘在会话列表下方展示一张资源与用量表：表头上方一行 `当日 / 当周 / 当月 ▾` 切换周期，行是 `CPU`、`内存`、`输入`、`命中`、`输出`、`费用`，列是行名、**总计**和 Claude / Codex / OpenCode / DeepSeek / Pi / Gemini / Grok / Cursor。用量数字都由每 10 秒一轮的重算从各 Agent 自己的会话记录推导，**不额外写入任何用量账本**（只缓存一份 models.dev 公开价目表，见下）；进程内只缓存"已解析文件的按本地日分桶结果"，以 mtime + 文件长度失效，稳态一轮约 2 ms。
+托盘在会话列表下方展示一张资源与用量表：表头上方一行 `当日 / 当周 / 当月 ▾` 切换周期，行是 `CPU`、`内存`、`输入`、`命中`、`输出`、`费用`，列是行名、**总计**和 Claude / Codex / OpenCode / DeepSeek / Pi / Gemini / Grok / Cursor。用量数字都由每 10 秒一轮的重算从各 Agent 自己的会话记录推导，**不额外写入任何用量账本**（只缓存一份 models.dev 公开价目表，见下）；进程内只缓存"已解析文件的按本地日分桶结果"，以 mtime + 文件长度失效，稳态一轮约 2 ms（DeepSeek 正在写入的会话每轮重新解压一遍日志，通常几十毫秒）。
 
 | Agent | 数据来源 | 周期归属 |
 |---|---|---|
@@ -365,15 +365,17 @@ Cursor 编辑器侧走另一条路径：读取 `globalStorage/state.vscdb` 里�
 | Claude Code | transcript 每条 assistant 的 `usage`（按 `message.id` 去重） | 记录时间戳 |
 | Pi | session JSONL 每条 assistant 的 `usage` / `cost`（按 `responseId` 去重） | 记录时间戳 |
 | OpenCode | `opencode.db` 的 `message` 表一条聚合 SQL（含真实 `cost`） | `time_created` |
-| DeepSeek Harness | 投影缓存 `rows.tokenUsage.totals`（模型取 `modelSelection.lastUsed.model`） | 会话最后活跃时间（源只有会话累计值） |
+| DeepSeek Harness | 事件日志 `~/.dsh/sessions/*/session-*/session.v4.jsonl.zstd` 的每条 `assistant/message.usage`（模型取 `data.message.source.model`）；日志或 `zstd` 不可用时回退投影缓存 `rows.tokenUsage.totals` | 事件时间戳 |
 | Gemini CLI | session JSON 的每条 `gemini` 消息：`input` + `tool` 计输入，`cached` 为其中的缓存读，`output` + `thoughts` 计输出（`model` 用于费用估算） | 记录时间戳 |
 | Grok CLI | `updates.jsonl` 的 `turn_completed.usage`（按 `prompt_id` 去重，`costUsdTicks` 换算金额） | 事件时间戳 |
 | Cursor 编辑器 | `state.vscdb` 的 `bubbleId:*` 每条消息 `tokenCount`（input/output；无缓存与费用字段；模型取气泡或 composer 的 modelName） | 消息 `createdAt` |
 | Cursor CLI | `store.db` 不记录 token 用量，因此 CLI 不向该列贡献；CPU/内存仍正常汇总 | — |
 
-口径统一为：`输入` 含缓存读/写，`命中` 是其中的缓存读所占的百分比（输入为 0 时留空）；`输出` 含推理 token，输出 token 不存在缓存命中，缓存只作用于输入侧。没有数据的单元格一律显示 `--`。
+口径统一为：`输入` 含缓存读/写，`命中` 是其中的缓存读所占的百分比（输入为 0 时留空；Cursor 只记录输入/输出、没有缓存分项，命中显示 `--` 且不计入总计命中率）；`输出` 含推理 token，输出 token 不存在缓存命中，缓存只作用于输入侧。没有数据的单元格一律显示 `--`。
 
-费用口径：本地记录自带 `cost` 时直接采用（OpenCode、Pi、Grok）；没有 `cost` 的记录按模型和四类 token 分项（未缓存输入、缓存读、缓存写、输出）乘以 [models.dev](https://models.dev) 的公开单价估算。估算金额前加 `≈`，没有 `≈` 的是本地记录金额；表格下方另有一行注明价目来源与拉取日期。价目表从 `https://models.dev/api.json` 每日刷新，缓存到系统缓存目录的 `agent-status-indicator/models-dev-prices.json`，不写入用量账本；刷新失败时继续用上一份缓存。匹配模型时优先该 Agent 对应的 provider（如 Claude Code → anthropic、Codex → openai），其次按模型家族或 canonical provider。估算按基础 token 单价计算，不含阶梯/上下文加价、时段折扣、搜索等账单费用，也不是官方账号账单；匹配不到模型或价格的部分不计入估算，整格保持 `--`。`--diagnose-usage [--usage-period week|month] [--render]` 可打印与本表完全一致的内容，便于与各 Agent 自带的 `/stats` 对数。
+费用口径：本地记录自带 `cost` 且金额为正时直接采用（OpenCode、Pi、Grok；Pi 认不出模型时会写 `cost.total=0`，这个 0 不算记录价，仍交给 models.dev 估算，除非 `totalFromProvider` 为真表示供应商确实免费）；没有 `cost` 的记录按模型和四类 token 分项（未缓存输入、缓存读、缓存写、输出）乘以 [models.dev](https://models.dev) 的公开单价估算。估算金额前加 `≈`，没有 `≈` 的是本地记录金额；表格下方另有一行注明价目来源与拉取日期。价目表从 `https://models.dev/api.json` 每日刷新，缓存到系统缓存目录的 `agent-status-indicator/models-dev-prices.json`，不写入用量账本；刷新失败时继续用上一份缓存。匹配模型时优先该 Agent 对应的 provider（如 Claude Code → anthropic、Codex → openai），其次按模型家族或 canonical provider。估算按基础 token 单价计算，不含阶梯/上下文加价、时段折扣、搜索等账单费用，也不是官方账号账单；匹配不到模型或价格的部分不计入估算，整格保持 `--`。`--diagnose-usage [--usage-period week|month] [--render]` 可打印与本表完全一致的内容，便于与各 Agent 自带的 `/stats` 对数。
+
+币种跟随菜单语言：英文 = 美元 `$`，简体中文 = 人民币 `¥`，繁体中文 = 新台币 `NT$`，日文 = 日元 `¥`，韩文 = 韩元 `₩`，印尼文 = 印尼盾 `Rp`，马来文 = 马币 `RM`，越南文 = 越南盾 `₫`，西班牙文/法文/意大利文/德文 = 欧元 `€`，俄文 = 卢布 `₽`，土耳其文 = 里拉 `₺`；符号位置（前置/后置）、小数位（日元、韩元、印尼盾、越南盾不带小数）与千分位也按该语言的写法。换算用美元基准汇率表，从 `https://open.er-api.com/v6/latest/USD` 每日刷新一次，缓存到同一缓存目录的 `agent-status-indicator/fx-rates.json`；刷新失败沿用上一份，完全没有时整格回落到 `US$`（英文仍是 `$`）——也就是记录本身的单位，不会拿猜出来的数字冒充折算值。表下方那行会追加换算币种与汇率日期。价目与估算仍以 models.dev 的美元单价为准，换算用的是公开汇率而非账单汇率，所以折算后的数字只用于快速读数。
 
 ### 依赖
 

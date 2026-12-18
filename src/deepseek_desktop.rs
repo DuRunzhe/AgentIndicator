@@ -953,6 +953,14 @@ pub fn session_cache_root() -> Option<PathBuf> {
     Some(session_cache_root_for(&default_home()?))
 }
 
+/// The original session event logs (`<profile>/sessions`), where each
+/// conversation keeps its per-step usage next to the projection cache. The
+/// usage table reads them for time attribution; [`session_cache_root`] stays
+/// the fallback.
+pub fn session_logs_root() -> Option<PathBuf> {
+    Some(default_home()?.join("sessions"))
+}
+
 /// `DSH_HOME` when the environment names one.
 ///
 /// The diagnostic honours this ahead of a running host's profile: an explicit

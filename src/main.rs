@@ -4,6 +4,7 @@ mod browser_tabs;
 mod claude_statusline;
 mod codex_state;
 mod config;
+mod currency;
 mod cursor;
 mod cursor_desktop;
 mod deepseek;
@@ -247,6 +248,10 @@ fn main() -> Result<()> {
             .unwrap_or(usage::Period::Day);
         let snapshot = usage::scan(period);
         if arguments.iter().any(|argument| argument == "--render") {
+            // The printed table is documented to match the menu word for word,
+            // and the cost row's currency follows the saved language, so the
+            // language has to be applied before anything is formatted.
+            i18n::set_locale(&Config::load().locale);
             // The menu rows exactly as the tray would show them: the selector's
             // title followed by its three choices.
             println!("{}", usage_period_title_text(snapshot.period));
@@ -1981,13 +1986,29 @@ pub(crate) fn usage_table(
 
     if config.show_usage {
         let total = snapshot.has_data.then_some(&snapshot.total);
+        // Cursor records no cache split, so its tokens cannot say anything
+        // about the hit share: shown as `--` in its cell and kept out of the
+        // total rate instead of diluting it toward zero.
+        let cache_known = snapshot
+            .agents
+            .iter()
+            .filter(|agent| cache_split_recorded(agent.kind))
+            .filter_map(|agent| agent.counts.as_ref())
+            .fold(usage::TokenCounts::default(), |mut sum, counts| {
+                sum.add(counts);
+                sum
+            });
+        let cache_total = snapshot
+            .has_data
+            .then_some(&cache_known)
+            .filter(|counts| counts.input > 0);
         let mut input = vec![
             Cell::new(i18n::text("usage_input"), CellStyle::Value),
             Cell::figure(input_text(total), CellStyle::Total),
         ];
         let mut hit = vec![
             Cell::new(i18n::text("usage_hit"), CellStyle::Value),
-            Cell::figure(hit_text(total), CellStyle::Total),
+            Cell::figure(hit_text(cache_total), CellStyle::Total),
         ];
         let mut output = vec![
             Cell::new(i18n::text("usage_output"), CellStyle::Value),
@@ -2004,7 +2025,10 @@ pub(crate) fn usage_table(
                 .find(|usage| usage.kind == agent)
                 .and_then(|usage| usage.counts.as_ref());
             input.push(Cell::figure(input_text(counts), CellStyle::Value));
-            hit.push(Cell::figure(hit_text(counts), CellStyle::Value));
+            hit.push(Cell::figure(
+                hit_text(counts.filter(|_| cache_split_recorded(agent))),
+                CellStyle::Value,
+            ));
             output.push(Cell::figure(output_text(counts), CellStyle::Value));
             cost.push(Cell::figure(cost_text(counts), CellStyle::Value));
         }
@@ -2043,6 +2067,13 @@ fn input_text(counts: Option<&usage::TokenCounts>) -> String {
 
 /// The share of the input that came from cache. A percentage, not a pair, so the
 /// column carries one number per row.
+/// Whether an agent's records carry a cache split. Cursor only stores input and
+/// output totals, so a `0%` there would claim "nothing was cached" when the
+/// truth is "not measured".
+fn cache_split_recorded(agent: &str) -> bool {
+    agent != "Cursor"
+}
+
 fn hit_text(counts: Option<&usage::TokenCounts>) -> String {
     match counts {
         Some(counts) if counts.input > 0 => {
@@ -2063,12 +2094,14 @@ fn output_text(counts: Option<&usage::TokenCounts>) -> String {
 
 fn cost_text(counts: Option<&usage::TokenCounts>) -> String {
     match counts.and_then(|counts| counts.cost) {
-        Some(cost) if cost.source == usage::CostSource::Recorded && !cost.partial => {
-            format!("${:.2}", cost.usd)
-        }
         // A mixed total contains an estimate even when part of it came from a
-        // record; the approximation sign is what tells the reader so.
-        Some(cost) => format!("≈${:.2}", cost.usd),
+        // record; the approximation sign is what tells the reader so. The
+        // currency follows the menu language, so the figure is converted and
+        // written the way that language writes money.
+        Some(cost) => currency::format(
+            cost.usd,
+            cost.source != usage::CostSource::Recorded || cost.partial,
+        ),
         None => TABLE_EMPTY.to_owned(),
     }
 }
@@ -2077,12 +2110,19 @@ fn cost_text(counts: Option<&usage::TokenCounts>) -> String {
 /// the public catalog was fetched. Shown even before the catalog is available
 /// so the absence of an estimate is explained rather than a surprise.
 pub(crate) fn cost_note(snapshot: &usage::UsageSnapshot) -> String {
-    match &snapshot.pricing {
+    let mut note = match &snapshot.pricing {
         Some(info) => {
             i18n::text("usage_cost_note").replace("{date}", &pricing::date_label(info.fetched_at))
         }
         None => i18n::text("usage_cost_note_unavailable").to_owned(),
+    };
+    // A converted figure is an estimate of a different kind, so the row says
+    // which currency it is in and when the rate was published.
+    if let Some(converted) = currency::rate_note() {
+        note.push_str(" · ");
+        note.push_str(&converted);
     }
+    note
 }
 
 /// Plain text rows for the CLI and for platforms whose menus cannot be
@@ -3592,13 +3632,39 @@ mod usage_table_tests {
     }
 
     #[test]
+    fn an_agent_without_a_cache_split_reads_empty_in_the_hit_row() {
+        let snap = snapshot(vec![
+            Some(counts(1_000_000, 900_000, 10_000, None)),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(counts(1_000_000, 0, 10_000, None)),
+        ]);
+        let rows = usage_table(&[], &snap, &table_config(true, true, true));
+        // Cursor records only input and output, so its hit cell is `--`, never
+        // a `0%` that would read as "nothing was cached".
+        assert_eq!(cell(&rows, 4, 9).0, TABLE_EMPTY);
+        // Its cache-less input still counts as input, but stays out of the
+        // total hit rate instead of diluting Claude's 90%.
+        assert_eq!(cell(&rows, 3, 9).0, "1.0m");
+        assert_eq!(cell(&rows, 4, 1).0, "90%");
+    }
+
+    #[test]
     fn output_and_cost_keep_their_own_rows() {
         let rows = table();
         // Output has no cache to hit, so it is a count on its own row.
         assert_eq!(cell(&rows, 5, 2).0, "313k");
         assert_eq!(cell(&rows, 5, 3).0, "40k");
-        // Only Pi recorded a cost; the others read as no data.
-        assert_eq!(cell(&rows, 6, 6).0, "$0.15");
+        // Only Pi recorded a cost; the others read as no data. The suite runs
+        // in the default language with no rate table (`currency::rates()` is
+        // empty under test), so the cell is the USD fallback written for
+        // Chinese: `US$`, because `$` alone would sit next to a converted
+        // figure at runtime. `currency`'s own tests cover the converted forms.
+        assert_eq!(cell(&rows, 6, 6).0, "US$0.15");
         assert_eq!(
             cell(&rows, 6, 2),
             (TABLE_EMPTY.to_owned(), CellStyle::Muted)
@@ -3611,8 +3677,8 @@ mod usage_table_tests {
         estimated.cost = Some(usage::Cost::estimated(0.148, false));
         let snap = snapshot(vec![Some(estimated)]);
         let rows = usage_table(&[], &snap, &table_config(true, true, true));
-        assert_eq!(cell(&rows, 6, 2).0, "≈$0.15");
-        assert_eq!(cell(&rows, 6, 1).0, "≈$0.15");
+        assert_eq!(cell(&rows, 6, 2).0, "≈US$0.15");
+        assert_eq!(cell(&rows, 6, 1).0, "≈US$0.15");
 
         // Adding a recorded agent to an estimate makes the total mixed; it
         // still carries the approximation sign.
@@ -3621,9 +3687,9 @@ mod usage_table_tests {
             Some(estimated),
         ]);
         let rows = usage_table(&[], &mixed, &table_config(true, true, true));
-        assert_eq!(cell(&rows, 6, 2).0, "$1.00");
-        assert_eq!(cell(&rows, 6, 3).0, "≈$0.15");
-        assert_eq!(cell(&rows, 6, 1).0, "≈$1.15");
+        assert_eq!(cell(&rows, 6, 2).0, "US$1.00");
+        assert_eq!(cell(&rows, 6, 3).0, "≈US$0.15");
+        assert_eq!(cell(&rows, 6, 1).0, "≈US$1.15");
 
         // A recorded amount that could not cover every model is a lower bound,
         // so it must not look exact either.
@@ -3631,7 +3697,7 @@ mod usage_table_tests {
         partial.cost.as_mut().expect("cost").partial = true;
         let snap = snapshot(vec![Some(partial)]);
         let rows = usage_table(&[], &snap, &table_config(true, true, true));
-        assert_eq!(cell(&rows, 6, 2).0, "≈$1.00");
+        assert_eq!(cell(&rows, 6, 2).0, "≈US$1.00");
     }
 
     #[test]
@@ -3657,7 +3723,7 @@ mod usage_table_tests {
         let rows = table();
         assert_eq!(cell(&rows, 3, 1), ("32.7m".to_owned(), CellStyle::Total));
         assert_eq!(cell(&rows, 5, 1), ("419k".to_owned(), CellStyle::Total));
-        assert_eq!(cell(&rows, 6, 1), ("$0.15".to_owned(), CellStyle::Total));
+        assert_eq!(cell(&rows, 6, 1), ("US$0.15".to_owned(), CellStyle::Total));
     }
 
     #[test]

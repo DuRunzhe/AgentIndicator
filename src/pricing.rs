@@ -371,8 +371,13 @@ pub fn date_label(fetched_at: u64) -> String {
         .unwrap_or_default()
 }
 
+/// The cache directory the price list and the exchange-rate table share.
+pub(crate) fn cache_dir() -> Option<PathBuf> {
+    dirs::cache_dir().map(|root| root.join("agent-status-indicator"))
+}
+
 fn cache_path() -> Option<PathBuf> {
-    dirs::cache_dir().map(|root| root.join("agent-status-indicator").join(CACHE_FILE))
+    cache_dir().map(|root| root.join(CACHE_FILE))
 }
 
 pub fn load_cached() -> PriceBook {

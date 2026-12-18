@@ -6,6 +6,7 @@ use std::{
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::OnceLock,
     time::{Duration, Instant, SystemTime},
 };
 
@@ -278,40 +279,55 @@ pub fn read_session_tail(path: &Path) -> Option<String> {
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
+/// The `zstd` binary used to read the harness's compressed logs, looked up once
+/// so a scan does not probe `PATH` again for every file. `None` on a machine
+/// without the tool, which leaves the compressed-log readers unavailable rather
+/// than failing the scan.
+pub(crate) fn zstd_program() -> Option<&'static str> {
+    static PROGRAM: OnceLock<Option<&'static str>> = OnceLock::new();
+    *PROGRAM.get_or_init(|| {
+        ["zstd", "/opt/homebrew/bin/zstd", "/usr/local/bin/zstd"]
+            .into_iter()
+            .find(|command| {
+                Command::new(command)
+                    .arg("--version")
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .is_ok_and(|status| status.success())
+            })
+    })
+}
+
 /// The tail of a zstd-compressed log, decompressed as a stream so only the tail
 /// is retained; a missing `zstd` binary makes this return `None` rather than
 /// failing the scan.
 fn read_zstd_tail(path: &Path) -> Option<String> {
-    for command in ["zstd", "/opt/homebrew/bin/zstd", "/usr/local/bin/zstd"] {
-        let Ok(mut child) = Command::new(command)
-            .arg("-dc")
-            .arg(path)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-        else {
-            continue;
-        };
-        let mut tail = VecDeque::with_capacity(TAIL_BYTES);
-        let mut buffer = [0_u8; 8192];
-        if let Some(mut stdout) = child.stdout.take() {
-            while let Ok(count) = stdout.read(&mut buffer) {
-                if count == 0 {
-                    break;
+    let command = zstd_program()?;
+    let mut child = Command::new(command)
+        .arg("-dc")
+        .arg(path)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut tail = VecDeque::with_capacity(TAIL_BYTES);
+    let mut buffer = [0_u8; 8192];
+    if let Some(mut stdout) = child.stdout.take() {
+        while let Ok(count) = stdout.read(&mut buffer) {
+            if count == 0 {
+                break;
+            }
+            for byte in &buffer[..count] {
+                if tail.len() == TAIL_BYTES {
+                    tail.pop_front();
                 }
-                for byte in &buffer[..count] {
-                    if tail.len() == TAIL_BYTES {
-                        tail.pop_front();
-                    }
-                    tail.push_back(*byte);
-                }
+                tail.push_back(*byte);
             }
         }
-        if child.wait().ok().is_some_and(|status| status.success()) && !tail.is_empty() {
-            return Some(
-                String::from_utf8_lossy(&tail.into_iter().collect::<Vec<_>>()).into_owned(),
-            );
-        }
+    }
+    if child.wait().ok().is_some_and(|status| status.success()) && !tail.is_empty() {
+        return Some(String::from_utf8_lossy(&tail.into_iter().collect::<Vec<_>>()).into_owned());
     }
     None
 }

@@ -83,12 +83,12 @@ agent-status-indicator --diagnose-usage --render --usage-period month
    - Codex：rollout 里最后一条 `token_count` 的 `total_token_usage` 与本表同一会话的累计一致（本表按事件差值累计，不是把多条累计值相加）。
    - Pi：对比 `/stats` 或 `~/.pi/agent/sessions` 里 assistant 消息的 `usage` 之和；`费用` 应为各条 `usage.cost.total` 之和。
    - OpenCode：`sqlite3 ~/.local/share/opencode/opencode.db "select sum(cost) from session"` 与本月/本周数字量级一致。
-   - DeepSeek Harness：投影缓存 `rows.tokenUsage.val.totals` 与当日行一致；该源只有会话累计值，因此计入“会话最后活跃”的那个维度。
+   - DeepSeek Harness：按所选周期与事件时间戳加总 `~/.dsh/sessions/*/session-*/session.v4.jsonl.zstd` 里每条 `assistant/message` 的 `data.usage`（`输入` = `inputTokens` 未缓存部分 + `cacheReadTokens` + `cacheWriteTokens`，`输出` = `outputTokens`）；日志或 `zstd` 不可用时才回退投影缓存 `rows.tokenUsage.val.totals`（按“会话最后活跃”归属）。
    - Gemini CLI：`~/.gemini/tmp/<项目>/chats/session-*.json[l]` 各 `gemini` 消息的 `tokens` 之和；本表 `输入` 为 `input + tool`，`命中` 为 `cached` 占比，`输出` 为 `output + thoughts`。
    - Grok CLI：`~/.grok/sessions/<编码项目>/<会话>/updates.jsonl` 中每个 `turn_completed.usage`（同一 `prompt_id` 只取最后一条）的 `inputTokens`/`outputTokens`；`费用` 为 `costUsdTicks / 1e10` 之和（`命中` 只计 `cachedReadTokens`，`cacheCreationTokens` 另计）。
    - Cursor 编辑器：`state.vscdb` 的 `bubbleId:*` 每条 `tokenCount` 之和；本表 `输入` 为 `inputTokens`，`输出` 为 `outputTokens`，没有缓存/费用字段；模型名取气泡的 `modelInfo.modelName`，为 `default` 或缺失时回退到所属 composer 的 `modelConfig.modelName`。
    - Cursor CLI：`store.db` 不记录 token，因此 CLI 不贡献该列；CPU/内存仍在汇总中。
-4. 费用来源：表格下方应显示 `费用：本地记录，或 ≈ models.dev 公开价估算 · <日期>`（尚未取得价目表时为“仅本地记录…”；首次运行先启动托盘并等待一轮刷新）；金额前的 `≈` 表示含估算，没有 `≈` 的是本地记录的 `cost`。价目表每日从 models.dev 刷新一次，缓存在系统缓存目录的 `agent-status-indicator/models-dev-prices.json`；模型或价格匹配不到的部分不猜，整格保持 `--`。可对照 `~/.claude/projects/...` 里记录的 `message.model`、四条 token 字段与 models.dev 的单价手算一个 `≈` 值。
+4. 费用来源：表格下方应显示 `费用：本地记录，或 ≈ models.dev 公开价估算 · <日期>`（尚未取得价目表时为“仅本地记录…”；首次运行先启动托盘并等待一轮刷新）；金额前的 `≈` 表示含估算，没有 `≈` 的是本地记录的 `cost`。价目表每日从 models.dev 刷新一次，缓存在系统缓存目录的 `agent-status-indicator/models-dev-prices.json`；模型或价格匹配不到的部分不猜，整格保持 `--`。可对照 `~/.claude/projects/...` 里记录的 `message.model`、四条 token 字段与 models.dev 的单价手算一个 `≈` 值。币种跟随菜单语言：切到简体中文应为 `¥`、日文 `¥`（无小数）、德文 `1,23 €`；汇率表缓存在 `agent-status-indicator/fx-rates.json`，删掉它并断网后整格应回落到 `US$`（英文 `$`），且表下方不再出现换算说明。
 5. 用空闲机器观察 1 分钟：`ps -o pid,%cpu -p "$(pgrep -x agent-status-indicator)"`，空闲 CPU 应仍不高于 0.5%（稳态一轮重算约 2 ms，仅 stat 未变化的文件）。
 6. 在“设置 → 显示配置”关闭「Token 用量」：整块表格、费用来源行与周期行应立即消失，重启后保持关闭。
 7. 运行一个 Agent 若干轮后等待 10 秒：对应行数字应增长；把系统时间改到次日再观察，日视图应从零重新累计，周/月视图仍包含前一天的数据。

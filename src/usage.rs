@@ -26,6 +26,7 @@ use std::{
     fs,
     io::{BufRead, BufReader},
     path::{Path, PathBuf},
+    process::{Command, Stdio},
     sync::atomic::{AtomicBool, Ordering},
     sync::{mpsc::RecvTimeoutError, Arc, Mutex},
     thread,
@@ -233,7 +234,11 @@ pub struct Roots {
     pub codex: PathBuf,
     pub opencode: PathBuf,
     pub pi: PathBuf,
+    /// The projection cache, used only when the original event logs are
+    /// unavailable (old harness versions, or no `zstd` to read them).
     pub deepseek: PathBuf,
+    /// The harness's own `session.v4.jsonl.zstd` event logs.
+    pub deepseek_sessions: PathBuf,
     pub gemini: PathBuf,
     pub grok: PathBuf,
     pub cursor_desktop: PathBuf,
@@ -247,6 +252,7 @@ impl Roots {
             opencode: home.join(".local/share/opencode/opencode.db"),
             pi: home.join(".pi/agent/sessions"),
             deepseek: home.join(".dsh/storages/session_projcache/sessions"),
+            deepseek_sessions: home.join(".dsh/sessions"),
             gemini: home.join(".gemini/tmp"),
             grok: home.join(".grok/sessions"),
             cursor_desktop: cursor_desktop_db(home),
@@ -269,6 +275,9 @@ impl Roots {
         // resolver already honours `DSH_HOME`.
         if let Some(projection) = crate::deepseek_desktop::session_cache_root() {
             roots.deepseek = projection;
+        }
+        if let Some(logs) = crate::deepseek_desktop::session_logs_root() {
+            roots.deepseek_sessions = logs;
         }
         // Gemini CLI and Grok both honour a home override; read the same
         // directories their sessions were written under.
@@ -414,7 +423,15 @@ impl Scanner {
                 &mut offsets,
             ),
             opencode(&roots.opencode, start, end),
-            deepseek(&roots.deepseek, start, end),
+            self.deepseek_totals(
+                &roots.deepseek_sessions,
+                &roots.deepseek,
+                start,
+                end,
+                start_day,
+                last_day,
+                &mut offsets,
+            ),
             self.jsonl_totals(
                 Kind::Pi,
                 &roots.pi,
@@ -495,6 +512,59 @@ impl Scanner {
             .bucket(Kind::CursorDesktop, path, offsets)
             .between(start_day, last_day);
         Totals::from_parts(records, counts, unpriced)
+    }
+
+    /// DeepSeek Harness attributes usage by the timestamp of each event, the
+    /// same way every other agent does, reading the harness's own compressed
+    /// event logs. The projection cache only carries a per-conversation cumulative
+    /// total and was last active at the end, so it is the fallback for an old
+    /// profile or a machine without `zstd` — not the preferred source.
+    fn deepseek_totals(
+        &mut self,
+        sessions: &Path,
+        projection: &Path,
+        start: i64,
+        end: i64,
+        start_day: i32,
+        last_day: i32,
+        offsets: &mut Offsets,
+    ) -> Totals {
+        if let Some(totals) =
+            self.deepseek_event_totals(sessions, start, start_day, last_day, offsets)
+        {
+            return totals;
+        }
+        deepseek(projection, start, end)
+    }
+
+    /// `Some` when the event logs can be read at all (directory present, at
+    /// least one log, `zstd` available); `None` hands the scan to the projection.
+    fn deepseek_event_totals(
+        &mut self,
+        root: &Path,
+        start: i64,
+        start_day: i32,
+        last_day: i32,
+        offsets: &mut Offsets,
+    ) -> Option<Totals> {
+        if !root.is_dir() || crate::deepseek::zstd_program().is_none() {
+            return None;
+        }
+        let files = deepseek_session_files(root);
+        if files.is_empty() {
+            return None;
+        }
+        let mut totals = Totals::default();
+        for file in files {
+            if !touched_since(&file, start) {
+                continue;
+            }
+            let (records, counts, unpriced) = self
+                .bucket(Kind::DeepSeek, &file, offsets)
+                .between(start_day, last_day);
+            totals.add(&Totals::from_parts(records, counts, unpriced));
+        }
+        Some(totals)
     }
 
     fn gemini_totals(
@@ -581,6 +651,7 @@ enum Kind {
     Gemini,
     Grok,
     CursorDesktop,
+    DeepSeek,
 }
 
 /// Records of one file, grouped by local day.
@@ -717,6 +788,7 @@ fn parse_file(kind: Kind, path: &Path, offsets: &mut Offsets) -> Bucket {
         Kind::Gemini => gemini_file(path, offsets),
         Kind::Grok => grok_file(path, offsets),
         Kind::CursorDesktop => cursor_desktop_file(path, offsets),
+        Kind::DeepSeek => deepseek_file(path, offsets),
     }
 }
 
@@ -876,13 +948,26 @@ fn pi_file(path: &Path, offsets: &mut Offsets) -> Bucket {
                 input_cached: cached,
                 input_cache_write: cache_write,
                 output: u64_of(usage, "output"),
-                cost: usage["cost"]["total"].as_f64().map(Cost::recorded),
+                cost: pi_recorded_cost(usage),
             },
             message["model"].as_str(),
             offsets,
         );
     }
     bucket
+}
+
+/// Pi writes the cost it computed itself, and falls back to `total: 0` when its
+/// own price table does not know the model. That zero is not a price: keeping
+/// it would show the response as free and keep it out of the models.dev
+/// estimate. Only a positive amount — or a zero the provider itself supplied —
+/// counts as recorded.
+fn pi_recorded_cost(usage: &serde_json::Value) -> Option<Cost> {
+    let total = usage["cost"]["total"].as_f64()?;
+    let from_provider = usage["cost"]["totalFromProvider"]
+        .as_bool()
+        .unwrap_or(false);
+    (total > 0.0 || from_provider).then(|| Cost::recorded(total))
 }
 
 /// Gemini: one token summary per model response. The append-only format can
@@ -1078,10 +1163,123 @@ WHERE time_created >= ?1 AND time_created <= ?2
   AND json_extract(data, '$.role') = 'assistant'
 "#;
 
-/// DeepSeek Harness: the session projection keeps one cumulative counter per
-/// conversation and no per-turn history, so a conversation counts in the window
-/// where it was last active. That is the only attribution the source supports;
-/// splitting a long conversation across days would require inventing numbers.
+/// Every `session.v4.jsonl.zstd` (older versions `session.jsonl.zstd`) under
+/// the harness's sessions tree: `<root>/<project>/<session>/<file>`. Seeded and
+/// subagent conversations live in the same tree and are billed separately, so
+/// they count too.
+fn deepseek_session_files(root: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    collect_deepseek_sessions(root, 3, &mut files);
+    files
+}
+
+fn collect_deepseek_sessions(directory: &Path, depth: usize, files: &mut Vec<PathBuf>) {
+    if depth == 0 {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(directory) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_deepseek_sessions(&path, depth - 1, files);
+            continue;
+        }
+        if matches!(
+            path.file_name().and_then(|name| name.to_str()),
+            Some("session.v4.jsonl.zstd" | "session.jsonl.zstd")
+        ) {
+            files.push(path);
+        }
+    }
+}
+
+/// DeepSeek Harness event log: every `assistant/message` carries the provider's
+/// usage for that step (`inputTokens` is the uncached prompt, `cacheReadTokens`
+/// and `cacheWriteTokens` sit beside it) and the event's own millisecond
+/// timestamp, so usage is attributed to the day it actually happened instead of
+/// to the conversation's last-active day.
+///
+/// `compaction/summary` also carries a usage block, but the harness's own
+/// projection totals exclude it, so it is excluded here as well.
+fn deepseek_file(path: &Path, offsets: &mut Offsets) -> Bucket {
+    let mut bucket = Bucket::default();
+    let Some(command) = crate::deepseek::zstd_program() else {
+        return bucket;
+    };
+    let Ok(mut child) = Command::new(command)
+        .arg("-dc")
+        .arg(path)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return bucket;
+    };
+    let Some(stdout) = child.stdout.take() else {
+        let _ = child.wait();
+        return bucket;
+    };
+    let mut seen = HashSet::new();
+    for line in BufReader::new(stdout).lines() {
+        let Ok(line) = line else {
+            break;
+        };
+        // Most lines are chunks and tool traffic; skipping them before the JSON
+        // parse keeps a full-log pass to the two event types that carry usage.
+        if !line.contains("\"assistant/message\"") && !line.contains("\"compaction/summary\"") {
+            continue;
+        }
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) else {
+            continue;
+        };
+        if value["type"] != "assistant/message" {
+            continue;
+        }
+        if let Some(seq) = value["seq"].as_u64() {
+            if !seen.insert(seq) {
+                continue;
+            }
+        }
+        let Some(at) = value["time"].as_i64() else {
+            continue;
+        };
+        let usage = &value["data"]["usage"];
+        if !usage.is_object() {
+            continue;
+        }
+        let cached = u64_of(usage, "cacheReadTokens");
+        let cache_write = u64_of(usage, "cacheWriteTokens");
+        let input = u64_of(usage, "inputTokens")
+            .saturating_add(cache_write)
+            .saturating_add(cached);
+        let output = u64_of(usage, "outputTokens");
+        if input == 0 && output == 0 {
+            continue;
+        }
+        let model = value["data"]["message"]["source"]["model"].as_str();
+        bucket.push(
+            at,
+            TokenCounts {
+                input,
+                input_cached: cached,
+                input_cache_write: cache_write,
+                output,
+                cost: None,
+            },
+            model,
+            offsets,
+        );
+    }
+    let _ = child.wait();
+    bucket
+}
+
+/// DeepSeek Harness fallback: the session projection keeps one cumulative
+/// counter per conversation and no per-turn history, so a conversation counts in
+/// the window where it was last active. Used only when the original event logs
+/// cannot be read.
 fn deepseek(root: &Path, start: i64, end: i64) -> Totals {
     let mut totals = Totals::default();
     let Ok(entries) = fs::read_dir(root) else {
@@ -1169,6 +1367,9 @@ impl Worker {
                 flag.store(false, Ordering::Relaxed);
                 wake();
                 prices.refresh_if_due();
+                // The cost row is converted into the menu language's currency,
+                // so the rate table rides along with the price refresh.
+                crate::currency::refresh_if_due();
                 match receiver.recv_timeout(REFRESH_INTERVAL) {
                     Ok(mut requested) => {
                         // The switch is a single click, but coalesce a burst so
@@ -1296,6 +1497,7 @@ mod tests {
             opencode: dir.join("opencode.db"),
             pi: dir.join("pi"),
             deepseek: dir.join("deepseek"),
+            deepseek_sessions: dir.join("deepseek-sessions"),
             gemini: dir.join("gemini"),
             grok: dir.join("grok"),
             cursor_desktop: dir.join("cursor-desktop.vscdb"),
@@ -1564,6 +1766,57 @@ mod tests {
         assert_eq!(totals.counts.input_cached, 90);
         assert_eq!(totals.counts.output, 5);
         assert_eq!(totals.counts.cost, Some(Cost::recorded(0.25)));
+    }
+
+    #[test]
+    fn pi_zero_cost_is_priced_from_the_catalog_instead() {
+        let dir = temp_dir("pi-zero");
+        let at = 1_791_000_000_000i64;
+        let message = |id: &str, cost: f64, from_provider: bool| {
+            json!({
+                "type": "message",
+                "message": {
+                    "role": "assistant",
+                    "responseId": id,
+                    "timestamp": at,
+                    "model": "deepseek/deepseek-flash",
+                    "usage": {
+                        "input": 10,
+                        "cacheRead": 90,
+                        "cacheWrite": 0,
+                        "output": 5,
+                        "cost": {
+                            "total": cost,
+                            "totalFromProvider": from_provider
+                        }
+                    }
+                }
+            })
+            .to_string()
+        };
+        write(
+            &dir.join("pi/-Users-me-proj/session.jsonl"),
+            &format!(
+                "{}\n{}\n",
+                // Pi's own table did not know the model: the zero is not a price.
+                message("r1", 0.0, false),
+                // The provider reported a genuinely free call: keep the zero.
+                message("r2", 0.0, true),
+            ),
+        );
+        let totals = totals(Kind::Pi, &dir.join("pi"), at + 1_000);
+        assert_eq!(totals.records, 2);
+        assert_eq!(
+            totals.counts.cost,
+            Some(Cost::recorded(0.0)),
+            "only the provider-reported zero is a recorded amount"
+        );
+        let unpriced = totals
+            .unpriced
+            .get("deepseek/deepseek-flash")
+            .expect("the zero-cost response stays available for estimation");
+        assert_eq!(unpriced.input, 100);
+        assert_eq!(unpriced.output, 5);
     }
 
     #[test]
@@ -1892,6 +2145,157 @@ mod tests {
                 .map(|tokens| tokens.input),
             Some(1_502)
         );
+    }
+
+    fn write_zstd(path: &Path, text: &str) {
+        use std::process::{Command, Stdio};
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).expect("directories");
+        }
+        let command = crate::deepseek::zstd_program().expect("zstd");
+        let mut child = Command::new(command)
+            .args(["-q", "-c"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("spawn zstd");
+        child
+            .stdin
+            .take()
+            .expect("stdin")
+            .write_all(text.as_bytes())
+            .expect("write log");
+        let output = child.wait_with_output().expect("zstd output");
+        assert!(output.status.success(), "zstd failed");
+        fs::write(path, output.stdout).expect("write zstd file");
+    }
+
+    fn deepseek_event(at: i64, seq: u64, input: u64, read: u64, write: u64, output: u64) -> String {
+        json!({
+            "type": "assistant/message",
+            "seq": seq,
+            "time": at,
+            "data": {
+                "message": {
+                    "role": "assistant",
+                    "source": { "kind": "model", "model": "deepseek/deepseek-flash" }
+                },
+                "usage": {
+                    "inputTokens": input,
+                    "outputTokens": output,
+                    "cacheReadTokens": read,
+                    "cacheWriteTokens": write
+                }
+            }
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn deepseek_event_logs_attribute_usage_by_event_timestamp() {
+        if crate::deepseek::zstd_program().is_none() {
+            return;
+        }
+        let dir = temp_dir("deepseek-events");
+        let at = 1_791_000_000_000i64;
+        let next_day = at + 86_400_000;
+        let compaction = json!({
+            "type": "compaction/summary",
+            "seq": 2,
+            "time": at + 10,
+            "data": {
+                "model": "deepseek-v4.1-flash",
+                "usage": { "inputTokens": 999, "outputTokens": 99 }
+            }
+        })
+        .to_string();
+        write_zstd(
+            &dir.join("deepseek-sessions/proj/session-x/session.v4.jsonl.zstd"),
+            &format!(
+                "{}\n{}\n{}\n{}\n",
+                deepseek_event(at, 1, 10, 90, 1, 5),
+                // A replayed seq is the same step, not a second charge.
+                deepseek_event(at, 1, 10, 90, 1, 5),
+                compaction,
+                deepseek_event(next_day, 3, 7, 0, 0, 3),
+            ),
+        );
+        let mut scanner = Scanner::new();
+        let mut offsets = Offsets::fixed(0);
+        let day_one = offsets.day(at);
+        let totals = scanner
+            .deepseek_event_totals(&dir.join("deepseek-sessions"), 0, 0, day_one, &mut offsets)
+            .expect("event logs are readable");
+        assert_eq!(totals.records, 1, "one step in the window, once");
+        assert_eq!(totals.counts.input, 10 + 90 + 1);
+        assert_eq!(totals.counts.input_cached, 90);
+        assert_eq!(totals.counts.input_cache_write, 1);
+        assert_eq!(totals.counts.output, 5);
+        assert!(totals.counts.cost.is_none(), "usage is priced later");
+        assert_eq!(
+            totals
+                .unpriced
+                .get("deepseek/deepseek-flash")
+                .map(|tokens| tokens.input),
+            Some(101)
+        );
+
+        // The next day's event lands in its own bucket, not in day one.
+        let totals = scanner
+            .deepseek_event_totals(
+                &dir.join("deepseek-sessions"),
+                0,
+                day_one + 1,
+                day_one + 1,
+                &mut offsets,
+            )
+            .expect("event logs are readable");
+        assert_eq!(totals.records, 1);
+        assert_eq!(totals.counts.input, 7);
+        assert_eq!(totals.counts.output, 3);
+    }
+
+    #[test]
+    fn deepseek_falls_back_to_the_projection_without_readable_logs() {
+        let dir = temp_dir("deepseek-fallback");
+        let at = 1_791_000_000_000i64;
+        write(
+            &dir.join("deepseek/session-a.json"),
+            &json!({
+                "version": 7,
+                "record": {
+                    "identity": { "createdAt": at - 5_000 },
+                    "rows": {
+                        "tokenUsage": { "val": { "totals": {
+                            "uncachedInputTokens": 500,
+                            "cacheReadTokens": 1_000,
+                            "cacheWriteTokens": 0,
+                            "outputTokens": 60
+                        }}},
+                        "modelSelection": { "val": { "lastUsed": { "model": "deepseek-flash" } } },
+                        "sessionListMetadata": { "val": { "lastPromptAt": at } }
+                    }
+                }
+            })
+            .to_string(),
+        );
+        let mut scanner = Scanner::new();
+        let mut offsets = Offsets::fixed(0);
+        let day = offsets.day(at);
+        // No sessions directory at all: the projection carries the answer.
+        let totals = scanner.deepseek_totals(
+            &dir.join("deepseek-sessions"),
+            &dir.join("deepseek"),
+            at - 1_000,
+            at + 1_000,
+            0,
+            day,
+            &mut offsets,
+        );
+        assert_eq!(totals.records, 1);
+        assert_eq!(totals.counts.input, 1_500);
+        assert_eq!(totals.counts.input_cached, 1_000);
+        assert_eq!(totals.counts.output, 60);
     }
 
     #[test]
