@@ -6,6 +6,16 @@
 本文件由 [git-cliff](https://git-cliff.org) 依据提交历史自动生成，请勿手工编辑。
 英文版见 [CHANGELOG.en.md](CHANGELOG.en.md)。
 
+## [0.2.50-alpha.8] - 2026-12-20
+
+### 新增
+
+- Redesign the app icon as a horizontal status pod
+
+### 文档
+
+- Simplify READMEs without dropping usage details
+
 ## [0.2.50-alpha.7] - 2026-12-18
 
 ### 新增

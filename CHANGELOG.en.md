@@ -8,6 +8,16 @@ This file is generated from the commit history by
 [git-cliff](https://git-cliff.org). Do not edit it by hand.
 The Chinese edition is [CHANGELOG.md](CHANGELOG.md).
 
+## [0.2.50-alpha.8] - 2026-12-20
+
+### Added
+
+- Redesign the app icon as a horizontal status pod
+
+### Documentation
+
+- Simplify READMEs without dropping usage details
+
 ## [0.2.50-alpha.7] - 2026-12-18
 
 ### Added
