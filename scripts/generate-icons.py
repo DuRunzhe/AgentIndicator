@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Generate the AgentStatusIndicator application icon from a source artwork.
 
-The artwork (icons/artwork-source.png, 600x1200 RGBA) is a portrait vertical
-traffic light on a transparent background. Each platform icon is a square
-canvas with the artwork scaled to full height and centered horizontally, so
-the art is never cropped (variant T chosen for the product).
+The artwork (icons/artwork-source.png, square RGBA) is the finished app icon:
+a dark rounded tile with a horizontal signal pod. Its three lamps reuse the
+state shapes from the tray icon: amber ring with a centre dot, blue ring with
+a centre dot, and the ready green disc with its check mark. The source is
+rendered at 2048px and every platform icon is downsampled from it, so the
+composition is never cropped.
 
 Requires Pillow (maintainer-only tool):
   pip3 install Pillow
@@ -34,14 +36,13 @@ OUT = os.path.join(ROOT, "icons")
 
 
 def compose_square(source, size):
-    """Square canvas with the artwork scaled to full height, centered."""
+    """Downsample the square artwork to one platform icon size."""
     image = Image.open(source).convert("RGBA")
-    scale = size / float(image.height)
-    width = max(1, round(image.width * scale))
-    art = image.resize((width, size), Image.LANCZOS)
-    canvas = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    canvas.alpha_composite(art, ((size - width) // 2, 0))
-    return canvas
+    if image.width != image.height:
+        raise SystemExit(
+            f"source artwork must be square, got {image.width}x{image.height}"
+        )
+    return image.resize((size, size), Image.LANCZOS)
 
 
 def write_png(path, image):
@@ -85,13 +86,13 @@ def main():
     shutil.rmtree(iconset)
 
     # 3) Windows .ico with the usual size ladder (PNG-compressed entries).
+    # Starting from the 1024px master is what lets Pillow build every size;
+    # handing it a small image plus append_images produced a 16px-only file.
     icon_sizes = [16, 24, 32, 48, 64, 128, 256]
-    icons = [compose_square(SOURCE, size) for size in icon_sizes]
-    icons[0].save(
+    master.save(
         os.path.join(OUT, "AgentStatusIndicator.ico"),
         format="ICO",
         sizes=[(size, size) for size in icon_sizes],
-        append_images=icons[1:],
     )
 
     # 4) Linux hicolor theme tree.

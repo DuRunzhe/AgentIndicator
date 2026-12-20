@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
+  <title>Agent Status Indicator — D: Signal A monogram</title>
+  <defs>
+    <linearGradient id="tile" x1="170" y1="100" x2="850" y2="924" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#223043"/>
+      <stop offset="0.48" stop-color="#111925"/>
+      <stop offset="1" stop-color="#080C12"/>
+    </linearGradient>
+    <radialGradient id="sheen" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse"
+      gradientTransform="translate(458 138) rotate(90) scale(760 560)">
+      <stop stop-color="#9AB1DB" stop-opacity="0.22"/>
+      <stop offset="0.56" stop-color="#6E86B2" stop-opacity="0.06"/>
+      <stop offset="1" stop-color="#6E86B2" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rim" x1="512" y1="100" x2="512" y2="924" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFFFFF" stop-opacity="0.30"/>
+      <stop offset="0.20" stop-color="#FFFFFF" stop-opacity="0.06"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="tileShadow" x="30" y="60" width="964" height="964" filterUnits="userSpaceOnUse"
+      color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="14" stdDeviation="18" flood-color="#02050A" flood-opacity="0.32"/>
+    </filter>
+    <clipPath id="tileClip">
+      <rect x="100" y="100" width="824" height="824" rx="186"/>
+    </clipPath>
+    <linearGradient id="silver" x1="512" y1="230" x2="512" y2="778" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFFFFF"/>
+      <stop offset="0.44" stop-color="#EDF2FB"/>
+      <stop offset="1" stop-color="#AEBDD5"/>
+    </linearGradient>
+    <filter id="letterShadow" x="-30%" y="-30%" width="160%" height="170%"
+      color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="18" stdDeviation="18" flood-color="#01040A" flood-opacity="0.46"/>
+    </filter>
+    <linearGradient id="amberBar" x1="400" y1="574" x2="400" y2="666" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFCA48"/>
+      <stop offset="0.45" stop-color="#FFB000"/>
+      <stop offset="1" stop-color="#CF8300"/>
+    </linearGradient>
+    <linearGradient id="blueBar" x1="512" y1="574" x2="512" y2="666" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#54B4FF"/>
+      <stop offset="0.45" stop-color="#007AFF"/>
+      <stop offset="1" stop-color="#0058C6"/>
+    </linearGradient>
+    <linearGradient id="greenBar" x1="624" y1="574" x2="624" y2="666" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#64E08A"/>
+      <stop offset="0.45" stop-color="#34C759"/>
+      <stop offset="1" stop-color="#1D9441"/>
+    </linearGradient>
+    <filter id="barShadow" x="-20%" y="-30%" width="140%" height="180%"
+      color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#01040A" flood-opacity="0.45"/>
+    </filter>
+  </defs>
+
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#tile)" filter="url(#tileShadow)"/>
+
+  <g clip-path="url(#tileClip)">
+    <rect x="100" y="100" width="824" height="824" fill="url(#sheen)"/>
+    <rect x="101" y="101" width="822" height="822" rx="185" stroke="url(#rim)" stroke-width="2.5"/>
+
+    <g filter="url(#letterShadow)">
+      <path d="M 512 230 L 300 778" stroke="url(#silver)" stroke-width="108" stroke-linecap="round"/>
+      <path d="M 512 230 L 724 778" stroke="url(#silver)" stroke-width="108" stroke-linecap="round"/>
+    </g>
+    <g filter="url(#barShadow)">
+      <rect x="348" y="574" width="104" height="92" rx="46" fill="url(#amberBar)"/>
+      <rect x="460" y="574" width="104" height="92" rx="46" fill="url(#blueBar)"/>
+      <rect x="572" y="574" width="104" height="92" rx="46" fill="url(#greenBar)"/>
+    </g>
+    <rect x="349.5" y="575.5" width="101" height="89" rx="44.5"
+      stroke="#FFFFFF" stroke-opacity="0.30" stroke-width="2"/>
+    <rect x="461.5" y="575.5" width="101" height="89" rx="44.5"
+      stroke="#FFFFFF" stroke-opacity="0.30" stroke-width="2"/>
+    <rect x="573.5" y="575.5" width="101" height="89" rx="44.5"
+      stroke="#FFFFFF" stroke-opacity="0.30" stroke-width="2"/>
+    <ellipse cx="382" cy="592" rx="22" ry="9" fill="#FFFFFF" opacity="0.30"/>
+    <ellipse cx="494" cy="592" rx="22" ry="9" fill="#FFFFFF" opacity="0.30"/>
+    <ellipse cx="606" cy="592" rx="22" ry="9" fill="#FFFFFF" opacity="0.30"/>
+  </g>
+
+  <rect x="102" y="102" width="820" height="820" rx="184"
+    stroke="#FFFFFF" stroke-opacity="0.05" stroke-width="1.5"/>
+</svg>

@@ -1,0 +1,131 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
+  <title>Agent Status Indicator — B: Agent spark and three-state track</title>
+  <defs>
+    <linearGradient id="tile" x1="170" y1="100" x2="850" y2="924" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#1E2D47"/>
+      <stop offset="0.48" stop-color="#111A2A"/>
+      <stop offset="1" stop-color="#070B13"/>
+    </linearGradient>
+    <radialGradient id="sheen" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse"
+      gradientTransform="translate(512 116) rotate(90) scale(760 560)">
+      <stop stop-color="#87AEF0" stop-opacity="0.24"/>
+      <stop offset="0.56" stop-color="#6188C8" stop-opacity="0.06"/>
+      <stop offset="1" stop-color="#6188C8" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rim" x1="512" y1="100" x2="512" y2="924" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFFFFF" stop-opacity="0.30"/>
+      <stop offset="0.20" stop-color="#FFFFFF" stop-opacity="0.06"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="tileShadow" x="30" y="60" width="964" height="964" filterUnits="userSpaceOnUse"
+      color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="14" stdDeviation="18" flood-color="#02050A" flood-opacity="0.32"/>
+    </filter>
+    <clipPath id="tileClip">
+      <rect x="100" y="100" width="824" height="824" rx="186"/>
+    </clipPath>
+    <filter id="blur26" x="-100%" y="-100%" width="300%" height="300%">
+      <feGaussianBlur stdDeviation="26"/>
+    </filter>
+    <filter id="blur9" x="-100%" y="-100%" width="300%" height="300%">
+      <feGaussianBlur stdDeviation="9"/>
+    </filter>
+    <filter id="sparkleGlow" x="-50%" y="-50%" width="200%" height="200%"
+      color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="0" stdDeviation="26" flood-color="#8EBAFF" flood-opacity="0.42"/>
+    </filter>
+    <radialGradient id="centreLight" cx="0.5" cy="0.5" r="0.5">
+      <stop stop-color="#7FAEFF" stop-opacity="0.17"/>
+      <stop offset="0.5" stop-color="#7FAEFF" stop-opacity="0.06"/>
+      <stop offset="1" stop-color="#7FAEFF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="sparkle" x1="512" y1="196" x2="512" y2="680" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFFFFF"/>
+      <stop offset="0.48" stop-color="#F4F8FF"/>
+      <stop offset="1" stop-color="#B8D4FF"/>
+    </linearGradient>
+    <linearGradient id="rail" x1="226" y1="760" x2="798" y2="760" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFFFFF" stop-opacity="0"/>
+      <stop offset="0.2" stop-color="#FFFFFF" stop-opacity="0.22"/>
+      <stop offset="0.8" stop-color="#FFFFFF" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <radialGradient id="amber" cx="0.36" cy="0.29" r="0.8">
+      <stop stop-color="#FFE7AC"/>
+      <stop offset="0.30" stop-color="#FFC83E"/>
+      <stop offset="0.68" stop-color="#FFB000"/>
+      <stop offset="1" stop-color="#BD7400"/>
+    </radialGradient>
+    <radialGradient id="blue" cx="0.36" cy="0.29" r="0.8">
+      <stop stop-color="#B5E2FF"/>
+      <stop offset="0.30" stop-color="#40ADFF"/>
+      <stop offset="0.68" stop-color="#007AFF"/>
+      <stop offset="1" stop-color="#004BAE"/>
+    </radialGradient>
+    <radialGradient id="green" cx="0.36" cy="0.29" r="0.8">
+      <stop stop-color="#B6F4CB"/>
+      <stop offset="0.30" stop-color="#58DD7E"/>
+      <stop offset="0.68" stop-color="#34C759"/>
+      <stop offset="1" stop-color="#18863A"/>
+    </radialGradient>
+  </defs>
+
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#tile)" filter="url(#tileShadow)"/>
+
+  <g clip-path="url(#tileClip)">
+    <rect x="100" y="100" width="824" height="824" fill="url(#sheen)"/>
+    <circle cx="512" cy="408" r="410" fill="url(#centreLight)"/>
+    <rect x="101" y="101" width="822" height="822" rx="185" stroke="url(#rim)" stroke-width="2.5"/>
+
+    <!-- the three states live on a horizontal rail -->
+    <rect x="226" y="757" width="572" height="6" rx="3" fill="url(#rail)"/>
+    <circle cx="310" cy="760" r="53" fill="#FFB000" opacity="0.45" filter="url(#blur26)"/>
+    <circle cx="512" cy="760" r="53" fill="#007AFF" opacity="0.45" filter="url(#blur26)"/>
+    <circle cx="714" cy="760" r="53" fill="#34C759" opacity="0.45" filter="url(#blur26)"/>
+
+    <g>
+      <circle cx="310" cy="760" r="55" fill="#03070D" opacity="0.82"/>
+      <circle cx="310" cy="760" r="54" fill="url(#amber)"/>
+      <circle cx="310" cy="760" r="52.5" stroke="#FFFFFF" stroke-opacity="0.42" stroke-width="2"/>
+      <ellipse cx="290" cy="743" rx="23" ry="14" fill="#FFFFFF" opacity="0.34"
+        transform="rotate(-32 290 743)" filter="url(#blur9)"/>
+    </g>
+    <g>
+      <circle cx="512" cy="760" r="55" fill="#03070D" opacity="0.82"/>
+      <circle cx="512" cy="760" r="54" fill="url(#blue)"/>
+      <circle cx="512" cy="760" r="52.5" stroke="#FFFFFF" stroke-opacity="0.42" stroke-width="2"/>
+      <ellipse cx="492" cy="743" rx="23" ry="14" fill="#FFFFFF" opacity="0.34"
+        transform="rotate(-32 492 743)" filter="url(#blur9)"/>
+    </g>
+    <g>
+      <circle cx="714" cy="760" r="55" fill="#03070D" opacity="0.82"/>
+      <circle cx="714" cy="760" r="54" fill="url(#green)"/>
+      <circle cx="714" cy="760" r="52.5" stroke="#FFFFFF" stroke-opacity="0.42" stroke-width="2"/>
+      <ellipse cx="694" cy="743" rx="23" ry="14" fill="#FFFFFF" opacity="0.34"
+        transform="rotate(-32 694 743)" filter="url(#blur9)"/>
+    </g>
+
+    <!-- the Agent mark: one primary four-point sparkle and two echoes -->
+    <path d="M 512 186
+             C 531 321 593 387 728 408
+             C 593 429 531 495 512 630
+             C 493 495 431 429 296 408
+             C 431 387 493 321 512 186 Z"
+      fill="url(#sparkle)" filter="url(#sparkleGlow)"/>
+    <path d="M 770 270
+             C 774 291 786 303 807 307
+             C 786 311 774 323 770 344
+             C 766 323 754 311 733 307
+             C 754 303 766 291 770 270 Z"
+      fill="#DDEBFF" opacity="0.82"/>
+    <path d="M 282 588
+             C 285 604 295 614 311 617
+             C 295 620 285 630 282 646
+             C 279 630 269 620 253 617
+             C 269 614 279 604 282 588 Z"
+      fill="#C8DEFF" opacity="0.54"/>
+  </g>
+
+  <rect x="102" y="102" width="820" height="820" rx="184"
+    stroke="#FFFFFF" stroke-opacity="0.05" stroke-width="1.5"/>
+</svg>

@@ -1,5 +1,5 @@
 // Embed the application icon into the Windows executable so Explorer, the
-// taskbar and desktop shortcuts show the traffic-light artwork instead of a
+// taskbar and desktop shortcuts show the status-light artwork instead of a
 // generic binary icon. No-op on macOS and Linux.
 fn main() {
     #[cfg(target_os = "windows")]

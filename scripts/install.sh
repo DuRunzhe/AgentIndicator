@@ -39,7 +39,7 @@ resolve_latest_version() {
 }
 
 # Linux: drop the hicolor icons into ~/.local/share and register a desktop
-# entry so the app shows up in launchers with the traffic-light artwork.
+# entry so the app shows up in launchers with the status-light artwork.
 install_linux_desktop() {
   prefix=$1
   data_root="${XDG_DATA_HOME:-$HOME/.local/share}"

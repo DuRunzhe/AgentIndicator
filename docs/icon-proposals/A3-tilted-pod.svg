@@ -1,0 +1,117 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
+  <title>Agent Status Indicator — A: Horizontal signal pod</title>
+  <defs>
+    <linearGradient id="tile" x1="180" y1="100" x2="844" y2="924" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#253247"/>
+      <stop offset="0.48" stop-color="#141C29"/>
+      <stop offset="1" stop-color="#080D15"/>
+    </linearGradient>
+    <radialGradient id="sheen" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse"
+      gradientTransform="translate(455 140) rotate(90) scale(760 570)">
+      <stop stop-color="#96B2E4" stop-opacity="0.23"/>
+      <stop offset="0.55" stop-color="#6C8DC5" stop-opacity="0.06"/>
+      <stop offset="1" stop-color="#6C8DC5" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rim" x1="512" y1="100" x2="512" y2="924" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFFFFF" stop-opacity="0.30"/>
+      <stop offset="0.20" stop-color="#FFFFFF" stop-opacity="0.06"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="tileShadow" x="30" y="60" width="964" height="964" filterUnits="userSpaceOnUse"
+      color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="14" stdDeviation="18" flood-color="#02050A" flood-opacity="0.32"/>
+    </filter>
+    <clipPath id="tileClip">
+      <rect x="100" y="100" width="824" height="824" rx="186"/>
+    </clipPath>
+    <clipPath id="podClip">
+      <rect x="176" y="383" width="672" height="258" rx="129"/>
+    </clipPath>
+    <linearGradient id="pod" x1="512" y1="383" x2="512" y2="641" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#222E3F"/>
+      <stop offset="0.38" stop-color="#131B27"/>
+      <stop offset="1" stop-color="#060A10"/>
+    </linearGradient>
+    <linearGradient id="podRim" x1="512" y1="383" x2="512" y2="641" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFFFFF" stop-opacity="0.38"/>
+      <stop offset="0.22" stop-color="#FFFFFF" stop-opacity="0.10"/>
+      <stop offset="0.72" stop-color="#000000" stop-opacity="0.08"/>
+      <stop offset="1" stop-color="#000000" stop-opacity="0.32"/>
+    </linearGradient>
+    <filter id="blur36" x="-100%" y="-100%" width="300%" height="300%">
+      <feGaussianBlur stdDeviation="36"/>
+    </filter>
+    <filter id="blur9" x="-100%" y="-100%" width="300%" height="300%">
+      <feGaussianBlur stdDeviation="9"/>
+    </filter>
+    <radialGradient id="amber" cx="0.37" cy="0.30" r="0.78">
+      <stop stop-color="#FFE5A4"/>
+      <stop offset="0.27" stop-color="#FFC83E"/>
+      <stop offset="0.63" stop-color="#FFB000"/>
+      <stop offset="1" stop-color="#C97D00"/>
+    </radialGradient>
+    <radialGradient id="blue" cx="0.37" cy="0.30" r="0.78">
+      <stop stop-color="#A5DBFF"/>
+      <stop offset="0.27" stop-color="#3CA9FF"/>
+      <stop offset="0.63" stop-color="#007AFF"/>
+      <stop offset="1" stop-color="#0050B8"/>
+    </radialGradient>
+    <radialGradient id="green" cx="0.37" cy="0.30" r="0.78">
+      <stop stop-color="#A9F1C2"/>
+      <stop offset="0.27" stop-color="#56DB7C"/>
+      <stop offset="0.63" stop-color="#34C759"/>
+      <stop offset="1" stop-color="#1B8D3E"/>
+    </radialGradient>
+  </defs>
+
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#tile)" filter="url(#tileShadow)"/>
+
+  <g clip-path="url(#tileClip)">
+    <rect x="100" y="100" width="824" height="824" fill="url(#sheen)"/>
+    <rect x="101" y="101" width="822" height="822" rx="185" stroke="url(#rim)" stroke-width="2.5"/>
+
+    <g transform="rotate(-4 512 512)">
+    <rect x="176" y="383" width="672" height="258" rx="129" fill="url(#pod)"/>
+
+    <g clip-path="url(#podClip)">
+      <circle cx="310" cy="512" r="104" fill="#FFB000" opacity="0.44" filter="url(#blur36)"/>
+      <circle cx="512" cy="512" r="104" fill="#007AFF" opacity="0.44" filter="url(#blur36)"/>
+      <circle cx="714" cy="512" r="104" fill="#34C759" opacity="0.42" filter="url(#blur36)"/>
+      <circle cx="310" cy="512" r="99" fill="#02060B" opacity="0.80"/>
+      <circle cx="512" cy="512" r="99" fill="#02060B" opacity="0.80"/>
+      <circle cx="714" cy="512" r="99" fill="#02060B" opacity="0.80"/>
+      <rect x="212" y="402" width="600" height="1" fill="#FFFFFF" opacity="0.08"/>
+    </g>
+
+    <g>
+      <circle cx="310" cy="512" r="96" stroke="#FFFFFF" stroke-opacity="0.09" stroke-width="2"/>
+      <circle cx="310" cy="512" r="86" fill="url(#amber)"/>
+      <circle cx="310" cy="512" r="84.5" stroke="#FFFFFF" stroke-opacity="0.42" stroke-width="2"/>
+      <ellipse cx="282" cy="480" rx="38" ry="20" fill="#FFFFFF" opacity="0.30"
+        transform="rotate(-24 282 480)" filter="url(#blur9)"/>
+    </g>
+    <g>
+      <circle cx="512" cy="512" r="96" stroke="#FFFFFF" stroke-opacity="0.09" stroke-width="2"/>
+      <circle cx="512" cy="512" r="86" fill="url(#blue)"/>
+      <circle cx="512" cy="512" r="84.5" stroke="#FFFFFF" stroke-opacity="0.42" stroke-width="2"/>
+      <ellipse cx="484" cy="480" rx="38" ry="20" fill="#FFFFFF" opacity="0.30"
+        transform="rotate(-24 484 480)" filter="url(#blur9)"/>
+    </g>
+    <g>
+      <circle cx="714" cy="512" r="96" stroke="#FFFFFF" stroke-opacity="0.09" stroke-width="2"/>
+      <circle cx="714" cy="512" r="86" fill="url(#green)"/>
+      <circle cx="714" cy="512" r="84.5" stroke="#FFFFFF" stroke-opacity="0.42" stroke-width="2"/>
+      <ellipse cx="686" cy="480" rx="38" ry="20" fill="#FFFFFF" opacity="0.30"
+        transform="rotate(-24 686 480)" filter="url(#blur9)"/>
+    </g>
+
+    <rect x="178" y="385" width="668" height="254" rx="127"
+      stroke="url(#podRim)" stroke-width="3"/>
+    <rect x="186" y="393" width="652" height="238" rx="119"
+      stroke="#FFFFFF" stroke-opacity="0.035" stroke-width="1.5"/>
+    </g>
+  </g>
+
+  <rect x="102" y="102" width="820" height="820" rx="184"
+    stroke="#FFFFFF" stroke-opacity="0.05" stroke-width="1.5"/>
+</svg>
