@@ -28,14 +28,14 @@ The menu bar holds one status item: its icon shows the highest state in play and
 
 ## Installation
 
-The current release is **v0.2.50-alpha.8**: macOS arm64 ships a Developer ID signed and notarized `.app`; x86_64 macOS, Windows and Linux (x86_64 / ARM64) binaries and the npm package are produced by the [release workflow](.github/workflows/release.yml).
+The current release is **v0.2.51**: macOS arm64 ships a Developer ID signed and notarized `.app`; x86_64 macOS, Windows and Linux (x86_64 / ARM64) binaries and the npm package are produced by the [release workflow](.github/workflows/release.yml).
 
 ### curl (macOS / Linux)
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/DuRunzhe/AgentIndicator/main/scripts/install.sh | sh
 # Pin a version:
-curl -fsSL https://raw.githubusercontent.com/DuRunzhe/AgentIndicator/main/scripts/install.sh | VERSION=0.2.50-alpha.8 sh
+curl -fsSL https://raw.githubusercontent.com/DuRunzhe/AgentIndicator/main/scripts/install.sh | VERSION=0.2.51 sh
 # Install elsewhere:
 curl -fsSL https://raw.githubusercontent.com/DuRunzhe/AgentIndicator/main/scripts/install.sh | PREFIX=/usr/local/bin sh
 ```
@@ -125,7 +125,7 @@ agent-status-indicator
 
 | Option | Meaning |
 |---|---|
-| `--version` / `-V` | Print the version (e.g. `agent-status-indicator 0.2.50-alpha.8`) without starting the tray |
+| `--version` / `-V` | Print the version (e.g. `agent-status-indicator 0.2.51`) without starting the tray |
 | `--help` / `-h` | Print every option; an unknown option is refused with exit code 2 instead of falling through to the tray path (which aborts inside AppKit without an app bundle) |
 | `--diagnose` | Print the detected agents, sessions and states without starting the tray |
 | `--diagnose-deepseek-desktop` | Diagnose only the DeepSeek Harness desktop app: host process, `DSH_HOME`, conversations read, and the cold / steady timing of one cache scan |

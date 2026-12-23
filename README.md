@@ -28,14 +28,14 @@
 
 ## 安装
 
-当前已发布 **v0.2.50-alpha.8**：macOS arm64 提供 Developer ID 签名并公证的 `.app`，x86_64 macOS、Windows、Linux（x86_64 / ARM64）二进制与 npm 包由 [release workflow](.github/workflows/release.yml) 产出。
+当前已发布 **v0.2.51**：macOS arm64 提供 Developer ID 签名并公证的 `.app`，x86_64 macOS、Windows、Linux（x86_64 / ARM64）二进制与 npm 包由 [release workflow](.github/workflows/release.yml) 产出。
 
 ### curl（macOS / Linux）
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/DuRunzhe/AgentIndicator/main/scripts/install.sh | sh
 # 指定版本：
-curl -fsSL https://raw.githubusercontent.com/DuRunzhe/AgentIndicator/main/scripts/install.sh | VERSION=0.2.50-alpha.8 sh
+curl -fsSL https://raw.githubusercontent.com/DuRunzhe/AgentIndicator/main/scripts/install.sh | VERSION=0.2.51 sh
 # 指定安装目录：
 curl -fsSL https://raw.githubusercontent.com/DuRunzhe/AgentIndicator/main/scripts/install.sh | PREFIX=/usr/local/bin sh
 ```
@@ -125,7 +125,7 @@ agent-status-indicator
 
 | 选项 | 作用 |
 |---|---|
-| `--version` / `-V` | 打印版本（如 `agent-status-indicator 0.2.50-alpha.8`），不启动托盘 |
+| `--version` / `-V` | 打印版本（如 `agent-status-indicator 0.2.51`），不启动托盘 |
 | `--help` / `-h` | 打印全部参数；不认识的参数以退出码 2 拒绝，不会静默走启动托盘路径（无 app bundle 时会在 AppKit 内崩溃） |
 | `--diagnose` | 打印探测到的 Agent、会话与状态，不启动托盘 |
 | `--diagnose-deepseek-desktop` | 只诊断 DeepSeek Harness 桌面端：宿主进程、所用 `DSH_HOME`、读到的会话、一次缓存扫描的冷读 / 稳态耗时 |

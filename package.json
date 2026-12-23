@@ -1,6 +1,6 @@
 {
   "name": "agent-status-indicator",
-  "version": "0.2.50-alpha.8",
+  "version": "0.2.51",
   "description": "Native cross-platform tray monitor for AI coding agents",
   "repository": {
     "type": "git",
