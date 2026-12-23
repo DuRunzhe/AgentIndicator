@@ -478,8 +478,7 @@ fn file_identity(file: &fs::File) -> Option<FileIdentity> {
     }
     Some(FileIdentity {
         device: u64::from(information.dwVolumeSerialNumber),
-        file: (u64::from(information.nFileIndexHigh) << 32)
-            | u64::from(information.nFileIndexLow),
+        file: (u64::from(information.nFileIndexHigh) << 32) | u64::from(information.nFileIndexLow),
     })
 }
 
