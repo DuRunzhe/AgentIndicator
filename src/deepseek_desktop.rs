@@ -1043,11 +1043,22 @@ fn plist_string(plist: &str, key: &str) -> Option<String> {
 /// Node-mode host the app spawns for the `dsh` runtime runs the *same*
 /// executable with `ELECTRON_RUN_AS_NODE=1`, so its command line is the only
 /// thing naming the desktop host.
+///
+/// The same executable is also the installed `dsh` runtime for anything that
+/// has no stand-alone `dsh` on its PATH: the gateway's `--profile sdk` child,
+/// for example, runs `app.asar/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js`
+/// under Electron's Node mode. That is a separate runtime reading the shared
+/// `DSH_HOME`, not the window — counting it as a desktop host listed every
+/// desktop conversation a second time. The desktop's own Node-mode host is
+/// named `dsh-desktop-host` and is recognised before this exclusion.
 pub fn is_desktop_process(executable: &str, command: &str) -> bool {
-    if executable.contains(APP_BUNDLE) || command.contains(APP_BUNDLE) {
+    if command.contains("dsh-desktop-host") && command.contains("app.asar") {
         return true;
     }
-    command.contains("dsh-desktop-host") && command.contains("app.asar")
+    if command.contains("node_modules/@deepseek-ai/dsh") {
+        return false;
+    }
+    executable.contains(APP_BUNDLE) || command.contains(APP_BUNDLE)
 }
 
 /// The `DSH_HOME` the desktop host was started with, from the profile directory
@@ -1627,6 +1638,17 @@ mod tests {
             "/Applications/DeepSeek Harness.app/Contents/Frameworks/DeepSeek Harness Helper.app/Contents/MacOS/DeepSeek Harness Helper",
             "helper --type=gpu-process"
         ));
+        // The gateway's SDK runtime is the same Electron executable in Node
+        // mode, running the installed `dsh` package against the shared profile.
+        // It is a separate runtime, not a second desktop window.
+        let sdk_command = format!(
+            "{host} /Applications/DeepSeek Harness.app/Contents/Resources/app.asar/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js --profile sdk"
+        );
+        assert!(!is_desktop_process(host, &sdk_command));
+        let ptc_command = format!(
+            "{host} --max-old-space-size=512 /Applications/DeepSeek Harness.app/Contents/Resources/app.asar/dsh/node_modules/@deepseek-ai/dsh-ptc-runtime-node/lib/process.js 134217728"
+        );
+        assert!(!is_desktop_process(host, &ptc_command));
         // A terminal `dsh` is not the desktop application.
         assert!(!is_desktop_process("dsh", "dsh"));
         assert!(!is_desktop_process(

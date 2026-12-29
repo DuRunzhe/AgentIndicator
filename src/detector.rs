@@ -3624,4 +3624,30 @@ mod tests {
             ""
         )));
     }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_dsh_sdk_runtime_is_not_a_second_desktop_host() {
+        let executable = "/Applications/DeepSeek Harness.app/Contents/MacOS/DeepSeek Harness";
+        let electron = record(43958, 1, executable, "");
+        let host = record(
+            44814,
+            43958,
+            executable,
+            "--expose-internals /Applications/DeepSeek Harness.app/Contents/Resources/app.asar/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/index.js /Applications/DeepSeek Harness.app/Contents/Resources/app.asar/dsh /Users/me/.dsh/profiles/desktop",
+        );
+        // The gateway's `dsh --profile sdk` child: same executable, same home,
+        // but its parent is the gateway, not the application.
+        let sdk = record(
+            50002,
+            50001,
+            executable,
+            "/Applications/DeepSeek Harness.app/Contents/Resources/app.asar/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js --profile sdk",
+        );
+        let processes = vec![electron, host, sdk];
+        let roots = desktop_roots(&processes);
+        assert_eq!(roots.len(), 1, "only the application is a desktop root");
+        assert_eq!(roots[0].0.pid, 43958);
+        assert_eq!(roots[0].1.as_deref(), Some(Path::new("/Users/me/.dsh")));
+    }
 }
