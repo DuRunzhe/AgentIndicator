@@ -8,6 +8,12 @@ This file is generated from the commit history by
 [git-cliff](https://git-cliff.org). Do not edit it by hand.
 The Chinese edition is [CHANGELOG.md](CHANGELOG.md).
 
+## [0.2.52-alpha.2] - 2026-12-29
+
+### Fixed
+
+- Publish npm packages when Trusted Publishing is not configured
+
 ## [0.2.52-alpha.1] - 2026-12-29
 
 ### Fixed
