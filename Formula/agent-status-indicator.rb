@@ -7,10 +7,10 @@ class AgentStatusIndicator < Formula
   on_macos do
     if Hardware::CPU.arm?
       url "https://github.com/DuRunzhe/AgentIndicator/releases/download/v0.2.52-alpha.2/agent-status-indicator-aarch64-apple-darwin.tar.gz"
-      sha256 "REPLACE_ON_RELEASE"
+      sha256 "907365f8c1e837b59f5a32a5150b05fbc7634e409bd4ec506345f4b78c7bb702"
     else
       url "https://github.com/DuRunzhe/AgentIndicator/releases/download/v0.2.52-alpha.2/agent-status-indicator-x86_64-apple-darwin.tar.gz"
-      sha256 "REPLACE_ON_RELEASE"
+      sha256 "15aaf00d0e6df7ecfdd99b34ede094efb1aa4bd862a661e6916a519fe288ab22"
     end
   end
 
@@ -26,10 +26,10 @@ class AgentStatusIndicator < Formula
 
     if Hardware::CPU.arm?
       url "https://github.com/DuRunzhe/AgentIndicator/releases/download/v0.2.52-alpha.2/agent-status-indicator-aarch64-unknown-linux-gnu.tar.gz"
-      sha256 "REPLACE_ON_RELEASE"
+      sha256 "3b5d3b6e80062f731bfc0be117b888ef971438c997698e9a1cbd09e2b7052dee"
     else
       url "https://github.com/DuRunzhe/AgentIndicator/releases/download/v0.2.52-alpha.2/agent-status-indicator-x86_64-unknown-linux-gnu.tar.gz"
-      sha256 "REPLACE_ON_RELEASE"
+      sha256 "ed266b6b0ee4227c52f79b1c5edb45c8fce61c9f8b538b6dd9de1dd47f6cb072"
     end
   end
 
