@@ -273,4 +273,4 @@ ASI_SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" ASI_TEAM_ID="TE
 
 最后一条执行签名 + 公证 + 装订，需要已配置 notarytool 凭据。
 
-npm 发布使用 GitHub Actions Trusted Publishing（OIDC），不再读取 `NPM_TOKEN`。npmjs.com 的包设置（Settings → Trusted Publisher）需授权 GitHub 仓库 `DuRunzhe/AgentIndicator` 的 `release.yml` workflow 执行 `npm publish`；`package.json` 的 `repository.url` 必须指向本仓库，发布 job 通过 `id-token: write` 获取短期凭据。
+npm 发布优先使用 GitHub Actions Trusted Publishing（OIDC）：在 npmjs.com 的包设置（Settings → Trusted Publisher）授权 GitHub 仓库 `DuRunzhe/AgentIndicator` 的 `release.yml` workflow 执行 `npm publish` 后即可免去长期令牌（`package.json` 的 `repository.url` 必须指向本仓库，发布 job 通过 `id-token: write` 获取短期凭据）。尚未配置 Trusted Publisher 时，发布 job 会自动回退到仓库 Secret `NPM_TOKEN`（需有本包发布权限），保证标签发布不会漏掉 npm 包；配置好 Trusted Publisher 后不会再使用该 Secret，可将其删除。
