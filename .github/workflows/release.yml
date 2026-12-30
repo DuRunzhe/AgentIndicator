@@ -85,10 +85,9 @@ jobs:
           prerelease: ${{ contains(github.ref_name, '-alpha') || contains(github.ref_name, '-beta') || contains(github.ref_name, '-rc') }}
 
   # Assemble one cross-platform npm tarball from every build and publish it.
-  # Trusted Publishing (OIDC) is tried first. If the package has no trusted
-  # publisher configured on npmjs.com, the job falls back to the NPM_TOKEN
-  # secret, so a release tag is never left without its npm package. A package
-  # with a working trusted publisher never has the token written to .npmrc.
+  # npm authenticates this job through Trusted Publishing (OIDC); the package's
+  # trusted-publisher settings on npmjs.com must allow `npm publish` for this
+  # repository and workflow filename. No NPM_TOKEN secret is read.
   publish-npm:
     name: publish npm package
     needs: [build, macos-notarize]
@@ -144,8 +143,6 @@ jobs:
           chmod +x bin/*/agent-status-indicator 2>/dev/null || true
           ls -R bin
       - name: Publish to npm
-        env:
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           set -euo pipefail
           mkdir -p dist
@@ -161,16 +158,7 @@ jobs:
             TAG="latest"
           fi
           echo "publishing $VERSION under dist-tag $TAG"
-          PACKAGE=(./dist/agent-status-indicator-*.tgz)
-          if ! npm publish "${PACKAGE[@]}" --tag "$TAG"; then
-            if [[ -z "${NPM_TOKEN:-}" ]]; then
-              echo "::error::$GITHUB_REF_NAME could not be published to npm: Trusted Publishing did not authenticate and NPM_TOKEN is not configured."
-              exit 1
-            fi
-            echo "Trusted Publishing did not authenticate; falling back to NPM_TOKEN."
-            printf '//registry.npmjs.org/:_authToken=%s\n' "$NPM_TOKEN" > ~/.npmrc
-            npm publish "${PACKAGE[@]}" --tag "$TAG"
-          fi
+          npm publish ./dist/agent-status-indicator-*.tgz --tag "$TAG"
 
   # Write the release body: the version's CHANGELOG section (git-cliff output,
   # Chinese first and English folded) plus the npm dist-tag note. GitHub's own
